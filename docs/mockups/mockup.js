@@ -145,7 +145,7 @@ function shell(screen, body) {
       <button class="nav-link" type="button" aria-label="Switch to ${prefs.theme === "dark" ? "light" : "dark"} theme" data-action="toggle-theme">${icon(prefs.theme === "dark" ? "sun" : "moon")}<span class="nav-label">${prefs.theme === "dark" ? "Light theme" : "Dark theme"}</span></button>
       <p class="preview-note">Design preview · Sample library</p>
     </div>
-  </aside><main class="body" id="main" tabindex="-1">${body}</main></div>`
+  </aside><main class="body" data-screen="${screen}" id="main" tabindex="-1">${body}</main></div>`
 }
 function bookCard(book, direct = false) {
   const reading = book.progress === 100 ? "Finished" : book.progress ? `${book.progress}% read` : "Unread"

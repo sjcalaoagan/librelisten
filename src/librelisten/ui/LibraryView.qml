@@ -18,6 +18,11 @@ ScrollView {
     clip: true
     contentWidth: availableWidth
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+    readonly property int gutter: 34
+    readonly property int bookGap: 13
+    readonly property bool listMode: !home && listButton.checked
+    readonly property int gridColumns: page.width > 850 ? 4 : page.width > 530 ? 3 : 2
+    readonly property int cardWidth: Math.min(252, Math.floor((page.width - (gridColumns - 1) * bookGap) / gridColumns))
     readonly property var recent: backend.books.filter(book => book.opened).slice(0, 4)
     readonly property var shown: {
         if (home)
@@ -42,12 +47,13 @@ ScrollView {
     }
 
     ColumnLayout {
-        width: view.availableWidth - 68
-        x: 34
+        id: page
+        width: view.availableWidth - 2 * view.gutter
+        x: view.gutter
         spacing: 21
-        Item { implicitHeight: 17 }
         RowLayout {
             Layout.fillWidth: true
+            Layout.topMargin: view.gutter
             spacing: 15
             ColumnLayout {
                 Layout.fillWidth: true
@@ -264,26 +270,29 @@ ScrollView {
             color: view.tone.muted
         }
 
-        GridLayout {
+        Flow {
+            id: shelf
+            visible: view.shown.length > 0
+            Layout.alignment: Qt.AlignLeft
             Layout.fillWidth: true
-            columns: !view.home && listButton.checked ? 1 : (width > 850 ? 4 : width > 530 ? 3 : 2)
-            columnSpacing: 13
-            rowSpacing: 13
+            Layout.maximumWidth: view.listMode ? page.width : view.gridColumns * view.cardWidth + (view.gridColumns - 1) * view.bookGap
+            spacing: view.bookGap
             Repeater {
                 model: view.shown
                 delegate: Item {
                     id: card
                     required property var modelData
-                    readonly property bool row: !view.home && listButton.checked
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    implicitHeight: row ? 76 : 212
+                    readonly property bool row: view.listMode
+                    width: row ? shelf.width : view.cardWidth
+                    height: row ? 88 : 228
                     Button {
                         id: tile
                         anchors.fill: parent
                         objectName: "bookCard" + card.modelData.id
-                        padding: 9
-                        rightPadding: card.row ? 61 : 9
+                        padding: 12
+                        horizontalPadding: padding
+                        bottomPadding: 18
+                        rightPadding: card.row ? actions.width + 2 * padding : padding
                         Accessible.name: card.modelData.title + (card.modelData.author ? ", " + card.modelData.author : "")
                         Accessible.description: qsTr("%1 percent read").arg(card.modelData.progress)
                         onClicked: view.home ? backend.openBook(card.modelData.id) : view.details(card.modelData)
@@ -304,16 +313,19 @@ ScrollView {
                             rowSpacing: 6
                             columnSpacing: 12
                             BookArt {
+                                objectName: "bookCover"
                                 tone: view.tone
                                 book: card.modelData
                                 Layout.fillWidth: !card.row
                                 Layout.preferredWidth: card.row ? 65 : 100
                                 Layout.preferredHeight: card.row ? 53 : 132
+                                Layout.alignment: card.row ? Qt.AlignVCenter : Qt.AlignTop
                                 showLabel: !card.row
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 2
+                                Layout.fillHeight: !card.row
+                                spacing: 4
                                 Text {
                                     Layout.fillWidth: true
                                     text: card.modelData.title
@@ -332,7 +344,9 @@ ScrollView {
                                     elide: Text.ElideRight
                                 }
                                 ProgressBar {
+                                    objectName: "bookProgress"
                                     Layout.fillWidth: true
+                                    Layout.topMargin: 4
                                     value: card.modelData.progress / 100
                                     Accessible.name: qsTr("Book progress")
                                 }

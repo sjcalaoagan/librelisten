@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from PySide6.QtCore import QEventLoop, QMetaObject, QObject, Qt, QTimer, QUrl, Slot
+from PySide6.QtCore import QEventLoop, QMetaObject, QObject, QPointF, Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlComponent
 from PySide6.QtTest import QTest
@@ -185,6 +185,13 @@ QtObject {
         screenshot("find-in-book")
 
         click(control("leaveReader"))
+        first_card = control(f"bookCard{imported_id}")
+        second_card = control(f"bookCard{pasted_id}")
+        until(lambda: first_card.mapToScene(QPointF()).x() != second_card.mapToScene(QPointF()).x(),
+              lambda: f"Books did not fill separate columns in a shelf of width {first_card.parentItem().parentItem().width()}")
+        two_book_width = first_card.width()
+        assert 120 <= two_book_width <= 252, "Book cards should fit one column"
+        assert abs(two_book_width - second_card.width()) < 1
         click(control("newCollection"))
         control("collectionName").setProperty("text", "Reference")
         click(control("saveCollection"))
@@ -210,6 +217,19 @@ QtObject {
         click(control("confirmDeleteBook"))
         assert imported_id not in [book["id"] for book in controller.books]
         assert markdown.is_file(), "Deleting a book removed its original file"
+        card = control(f"bookCard{pasted_id}")
+        until(lambda: abs(card.width() - two_book_width) < 1,
+              lambda: f"Book width changed from {two_book_width} to {card.width()} when only one remained")
+        cover = find_item(card, "bookCover")
+        progress = find_item(card, "bookProgress")
+        assert cover is not None and progress is not None
+        until(lambda: cover.width() > 0 and progress.width() > 0, "Book card contents did not lay out")
+        cover_origin = cover.mapToItem(card, QPointF())
+        assert abs(cover_origin.x() - cover_origin.y()) < 1, f"Cover top and side insets differ: {cover_origin}"
+        assert abs(card.width() - cover.width() - 2 * cover_origin.x()) < 1, "Cover side insets differ"
+        progress_end = progress.mapToItem(card, QPointF(0, progress.height())).y()
+        assert card.height() - progress_end >= 17, "The reading progress bar is too close to the card edge"
+        screenshot("library-single-book")
         open_delete(pasted_id)
         click(control("confirmDeleteBook"))
         assert not controller.books

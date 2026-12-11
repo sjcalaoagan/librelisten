@@ -54,6 +54,7 @@ small, .small { font-size: 13px; }
 .rail-foot .nav-link { width: 100%; }
 .preview-note { border-top: 1px solid var(--outline-variant); padding: 14px 10px 0; color: var(--on-surface-variant); font-size: 12px; }
 .body { width: 100%; max-width: 1680px; margin: 0 auto; padding: 40px var(--gutter) 36px; }
+.body:is([data-screen="home"], [data-screen="library"]) { padding-top: var(--gutter); }
 .page-head { margin-bottom: 31px; }
 .page-head > div > p { color: var(--on-surface-variant); margin-top: 9px; }
 .section-head { margin: 31px 0 15px; }
@@ -79,16 +80,23 @@ small, .small { font-size: 13px; }
 .cover-author { font: 650 clamp(8px, 5cqi, 12px)/1.15 var(--font-ui); letter-spacing: .15em; text-transform: uppercase; }
 .hero .cover, .listen .cover { aspect-ratio: 2 / 3; border-radius: 3px 13px 13px 3px; border-left: 4px solid #2c3839; box-shadow: 3px 6px 14px #170f1d38; }
 .hero .cover-title { font-size: 16cqi; margin-top: 28%; }
-.book-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.book-grid {
+  --book-columns: 4;
+  --book-gap: 13px;
+  display: grid;
+  grid-template-columns: repeat(var(--book-columns), minmax(0, 1fr));
+  gap: var(--book-gap);
+  max-width: calc(var(--book-columns) * (252px + var(--book-gap)) - var(--book-gap));
+}
 .book-card { border: 1px solid var(--outline-variant); border-radius: var(--radius-medium); background: var(--surface-low); min-width: 0; overflow: hidden; transition: background var(--duration); }
 .book-card:hover { background: var(--surface-high); }
 .book-card a { display: block; }
 .book-card a:focus-visible { outline-offset: -4px; }
-.book-card .cover { aspect-ratio: 1.47; border-radius: 14px; margin: 8px; }
+.book-card .cover { aspect-ratio: 1.47; border-radius: 14px; margin: 12px; }
 .book-card .cover-title { margin-top: 10%; }
-.book-info { padding: 5px 13px 14px; display: grid; gap: 4px; }
+.book-info { padding: 2px 12px 18px; display: grid; gap: 4px; }
 .book-info .progress { margin-top: 6px; }
-.book-list { grid-template-columns: minmax(0, 1fr); gap: 7px; }
+.book-list { --book-columns: 1; --book-gap: 7px; max-width: none; }
 .book-list .book-card a { display: grid; grid-template-columns: 90px 1fr; align-items: center; }
 .book-list .book-card .cover { aspect-ratio: 1.12; }
 .book-list .book-card .cover-title { font-size: 13px; }
@@ -228,8 +236,7 @@ dialog .actions { justify-content: end; margin-top: 14px; }
   .voice-feature { grid-template-columns: auto 1fr; align-items: center; }
   .voice-feature .sound-mark { grid-row: span 2; }
   .voice-feature .button { grid-column: 2; }
-  .book-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .book-list { grid-template-columns: minmax(0, 1fr); }
+  .book-grid:not(.book-list) { --book-columns: 2; }
   .settings { grid-template-columns: minmax(0, 1fr); }
   .settings-nav { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
   .reader-area { grid-template-columns: 170px minmax(0, 1fr); }
@@ -246,7 +253,7 @@ dialog .actions { justify-content: end; margin-top: 14px; }
   .rail { padding-inline: 5px; }
   .hero { grid-template-columns: minmax(0, 1fr); }
   .hero .cover { display: none; }
-  .book-grid { grid-template-columns: minmax(0, 1fr); }
+  .book-grid:not(.book-list) { --book-columns: 1; }
   .reader-area { grid-template-columns: minmax(0, 1fr); }
   .reader-area:not(.no-chapters) { grid-template-rows: minmax(80px, 22vh) minmax(0, 1fr); }
   .reader-tools { flex-wrap: wrap; }
