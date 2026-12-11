@@ -6,9 +6,13 @@ ScrollView {
     id: view
     required property QtObject tone
     property bool home: false
+    property string selectedCollection: ""
     signal askImport()
     signal askPaste()
     signal details(var book)
+    signal askDelete(var book)
+    signal askCollection()
+    function focusSearch() { search.forceActiveFocus() }
     signal openStudio()
     signal openLibrary()
     clip: true
@@ -20,7 +24,7 @@ ScrollView {
             return recent
         const words = search.text.trim().toLocaleLowerCase()
         const format = filter.currentText
-        const collection = collectionFilter.currentIndex === 0 ? "" : collectionFilter.currentText
+        const collection = view.selectedCollection
         let rows = backend.books.filter(book => (book.title + " " + book.author).toLocaleLowerCase().includes(words)
             && (format === qsTr("All books") || format === book.format
                 || (format === qsTr("Finished") && book.finished)
@@ -216,15 +220,23 @@ ScrollView {
                 }
                 ComboBox {
                     id: collectionFilter
+                    objectName: "collectionFilter"
                     Accessible.name: qsTr("Filter by collection")
+                    currentIndex: view.selectedCollection ? Math.max(0, model.indexOf(view.selectedCollection)) : 0
+                    onActivated: index => { view.selectedCollection = index > 0 ? currentText : "" }
                     model: {
                         const names = [qsTr("All collections")]
-                        for (const book of backend.books)
-                            for (const name of book.collections)
-                                if (names.indexOf(name) === -1)
-                                    names.push(name)
+                        for (const name of backend.collections)
+                            names.push(name)
                         return names
                     }
+                }
+                Pill {
+                    tone: view.tone
+                    kind: "text"
+                    text: qsTr("New collection")
+                    objectName: "newCollection"
+                    onClicked: view.askCollection()
                 }
                 Item { Layout.fillWidth: true }
                 Text { text: qsTr("%1 books").arg(view.shown.length); color: view.tone.muted }
@@ -259,59 +271,108 @@ ScrollView {
             rowSpacing: 13
             Repeater {
                 model: view.shown
-                delegate: Button {
-                    id: tile
+                delegate: Item {
+                    id: card
                     required property var modelData
                     readonly property bool row: !view.home && listButton.checked
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     implicitHeight: row ? 76 : 212
-                    padding: 9
-                    Accessible.name: modelData.title + (modelData.author ? ", " + modelData.author : "")
-                    Accessible.description: qsTr("%1 percent read").arg(modelData.progress)
-                    onClicked: view.home ? backend.openBook(modelData.id) : view.details(modelData)
-                    background: Rectangle {
-                        radius: 17
-                        color: tile.hovered ? view.tone.raised : view.tone.low
-                        border.width: tile.visualFocus ? 2 : 1
-                        border.color: tile.visualFocus ? view.tone.focus : view.tone.border
-                    }
-                    contentItem: GridLayout {
-                        columns: tile.row ? 2 : 1
-                        rowSpacing: 6
-                        columnSpacing: 12
-                        BookArt {
-                            tone: view.tone
-                            book: tile.modelData
-                            Layout.fillWidth: !tile.row
-                            Layout.preferredWidth: tile.row ? 65 : 100
-                            Layout.preferredHeight: tile.row ? 53 : 132
-                            showLabel: !tile.row
+                    Button {
+                        id: tile
+                        anchors.fill: parent
+                        objectName: "bookCard" + card.modelData.id
+                        padding: 9
+                        rightPadding: card.row ? 61 : 9
+                        Accessible.name: card.modelData.title + (card.modelData.author ? ", " + card.modelData.author : "")
+                        Accessible.description: qsTr("%1 percent read").arg(card.modelData.progress)
+                        onClicked: view.home ? backend.openBook(card.modelData.id) : view.details(card.modelData)
+                        Keys.onDeletePressed: event => {
+                            if (!view.home) {
+                                view.askDelete(card.modelData)
+                                event.accepted = true
+                            }
                         }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-                            Text {
-                                Layout.fillWidth: true
-                                text: tile.modelData.title
-                                textFormat: Text.PlainText
-                                color: view.tone.ink
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
+                        background: Rectangle {
+                            radius: 17
+                            color: tile.hovered ? view.tone.raised : view.tone.low
+                            border.width: tile.visualFocus ? 2 : 1
+                            border.color: tile.visualFocus ? view.tone.focus : view.tone.border
+                        }
+                        contentItem: GridLayout {
+                            columns: card.row ? 2 : 1
+                            rowSpacing: 6
+                            columnSpacing: 12
+                            BookArt {
+                                tone: view.tone
+                                book: card.modelData
+                                Layout.fillWidth: !card.row
+                                Layout.preferredWidth: card.row ? 65 : 100
+                                Layout.preferredHeight: card.row ? 53 : 132
+                                showLabel: !card.row
                             }
-                            Text {
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                text: (tile.modelData.author ? tile.modelData.author + " · " : "")
-                                      + tile.modelData.format + " · " + qsTr("%1% read").arg(tile.modelData.progress)
-                                textFormat: Text.PlainText
-                                color: view.tone.muted
-                                font.pixelSize: 12
-                                elide: Text.ElideRight
+                                spacing: 2
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: card.modelData.title
+                                    textFormat: Text.PlainText
+                                    color: view.tone.ink
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: (card.modelData.author ? card.modelData.author + " · " : "")
+                                          + card.modelData.format + " · " + qsTr("%1% read").arg(card.modelData.progress)
+                                    textFormat: Text.PlainText
+                                    color: view.tone.muted
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                }
+                                ProgressBar {
+                                    Layout.fillWidth: true
+                                    value: card.modelData.progress / 100
+                                    Accessible.name: qsTr("Book progress")
+                                }
                             }
-                            ProgressBar {
-                                Layout.fillWidth: true
-                                value: tile.modelData.progress / 100
-                                Accessible.name: qsTr("Book progress")
+                        }
+                    }
+
+                    Pill {
+                        id: actions
+                        readonly property QtObject actionMenu: bookMenu
+                        objectName: "bookActions" + card.modelData.id
+                        anchors.top: parent.top
+                        anchors.right: parent.right
+                        anchors.margins: card.row ? 8 : 14
+                        visible: !view.home
+                        tone: view.tone
+                        kind: "tonal"
+                        selected: actionMenu.visible
+                        text: "⋯"
+                        Accessible.name: qsTr("Actions for %1").arg(card.modelData.title)
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Book actions")
+                        onClicked: bookMenu.popup(actions, actions.width - bookMenu.width, actions.height)
+
+                        Menu {
+                            id: bookMenu
+                            popupType: Popup.Item
+                            MenuItem {
+                                text: qsTr("Read")
+                                onTriggered: backend.openBook(card.modelData.id)
+                            }
+                            MenuItem {
+                                text: qsTr("Book details")
+                                onTriggered: view.details(card.modelData)
+                            }
+                            MenuSeparator {}
+                            MenuItem {
+                                objectName: "deleteBookAction" + card.modelData.id
+                                text: qsTr("Delete book…")
+                                onTriggered: view.askDelete(card.modelData)
                             }
                         }
                     }

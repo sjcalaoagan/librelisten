@@ -178,6 +178,21 @@ class AudioCache:
         if path.is_dir():
             (path / "keep").touch()
 
+    def remove_book(self, revision: str, chapters: str, provider: str):
+        remaining = {entry.name for entry in self.directory.iterdir()}
+        if not remaining:
+            return
+        for chapter, content in enumerate(json.loads(chapters)):
+            for sentence, text in enumerate(content["sentences"]):
+                segment = Segment(revision, chapter, sentence, text)
+                for voice in VOICES:
+                    key = segment.key(provider, voice)
+                    if key in remaining:
+                        shutil.rmtree(self.directory / key)
+                        remaining.remove(key)
+                if not remaining:
+                    return
+
     def trim(self, limit: int, protected: set[str]):
         entries = []
         for audio in self.directory.glob("*/audio.wav"):

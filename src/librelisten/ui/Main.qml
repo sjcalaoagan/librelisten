@@ -16,6 +16,7 @@ ApplicationWindow {
     color: theme.surface
     property string screen: "Home"
     property var activeDetails: ({})
+    property var deleteTarget: ({})
     readonly property bool narrow: width < 1080
     palette.window: theme.surface
     palette.windowText: theme.ink
@@ -131,6 +132,11 @@ ApplicationWindow {
             onAskPaste: paste.open()
             onOpenStudio: window.goto("Voice Studio")
             onOpenLibrary: window.goto("Library")
+            onAskCollection: newCollection.open()
+            onAskDelete: book => {
+                window.deleteTarget = book
+                removePrompt.open()
+            }
             onDetails: book => {
                 window.activeDetails = book
                 detailTitle.text = book.title
@@ -265,7 +271,15 @@ ApplicationWindow {
             TextField { id: detailAuthor; Layout.fillWidth: true; placeholderText: qsTr("Author"); Accessible.name: placeholderText; maximumLength: 200 }
             TextField { id: detailCollections; Layout.fillWidth: true; placeholderText: qsTr("Collections, separated by commas"); Accessible.name: placeholderText }
             RowLayout {
-                Pill { tone: theme; text: qsTr("Remove…"); kind: "text"; onClicked: removePrompt.open() }
+                Pill {
+                    tone: theme
+                    text: qsTr("Delete book…")
+                    kind: "text"
+                    onClicked: {
+                        window.deleteTarget = window.activeDetails
+                        removePrompt.open()
+                    }
+                }
                 Item { Layout.fillWidth: true }
                 Pill {
                     tone: theme
@@ -291,15 +305,98 @@ ApplicationWindow {
     }
 
     Dialog {
-        id: removePrompt
-        title: qsTr("Remove from your library?")
+        id: newCollection
+        objectName: "newCollectionDialog"
+        title: qsTr("New collection")
         modal: true
+        width: Math.min(window.width - 48, 430)
         anchors.centerIn: parent
-        standardButtons: Dialog.Yes | Dialog.Cancel
-        Label { text: qsTr("The original file stays on your device."); color: theme.muted }
-        onAccepted: {
-            details.close()
-            backend.removeBook(window.activeDetails.id)
+        onOpened: {
+            collectionName.clear()
+            collectionName.forceActiveFocus()
+        }
+        function save() {
+            if (backend.createCollection(collectionName.text))
+                close()
+        }
+        ColumnLayout {
+            width: newCollection.availableWidth
+            spacing: 9
+            TextField {
+                id: collectionName
+                objectName: "collectionName"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Collection name")
+                Accessible.name: placeholderText
+                maximumLength: 80
+                onAccepted: newCollection.save()
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Pill { tone: theme; kind: "text"; text: qsTr("Cancel"); onClicked: newCollection.close() }
+                Pill {
+                    objectName: "saveCollection"
+                    tone: theme
+                    kind: "primary"
+                    text: qsTr("Create")
+                    enabled: collectionName.text.trim().length > 0
+                    onClicked: newCollection.save()
+                }
+            }
+        }
+    }
+    Dialog {
+        id: removePrompt
+        objectName: "deleteBookDialog"
+        title: qsTr("Delete this book?")
+        modal: true
+        width: Math.min(window.width - 48, 500)
+        anchors.centerIn: parent
+        onOpened: cancelDelete.forceActiveFocus()
+        ColumnLayout {
+            width: removePrompt.availableWidth
+            spacing: 12
+            Label {
+                Layout.fillWidth: true
+                text: window.deleteTarget.title || ""
+                textFormat: Text.PlainText
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+                color: theme.ink
+            }
+            Label {
+                Layout.fillWidth: true
+                text: window.deleteTarget.format === "Pasted text"
+                    ? qsTr("This deletes the saved text, reading progress, bookmarks, and downloaded narration from LibreListen.")
+                    : qsTr("This removes the library copy, reading progress, bookmarks, and downloaded narration. Your original file stays on your device.")
+                wrapMode: Text.WordWrap
+                color: theme.muted
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Pill {
+                    id: cancelDelete
+                    objectName: "cancelDeleteBook"
+                    tone: theme
+                    text: qsTr("Cancel")
+                    kind: "outline"
+                    onClicked: removePrompt.close()
+                }
+                Pill {
+                    objectName: "confirmDeleteBook"
+                    tone: theme
+                    text: qsTr("Delete book")
+                    kind: "danger"
+                    onClicked: {
+                        if (backend.removeBook(window.deleteTarget.id)) {
+                            removePrompt.close()
+                            details.close()
+                            if (window.screen === "Library" && screenLoader.item)
+                                Qt.callLater(screenLoader.item.focusSearch)
+                        }
+                    }
+                }
+            }
         }
     }
     Dialog {

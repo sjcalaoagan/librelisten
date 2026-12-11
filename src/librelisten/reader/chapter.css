@@ -36,3 +36,9 @@ td, th { padding: .4em; border: 1px solid var(--muted); }
   text-underline-offset: .16em;
   border-radius: .15em;
 }
+.found {
+  box-decoration-break: clone;
+  border-radius: .15em;
+  outline: 1px dashed var(--mark);
+  outline-offset: .08em;
+}

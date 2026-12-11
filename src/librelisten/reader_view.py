@@ -84,12 +84,13 @@ class CoverProvider(QQuickImageProvider):
 
     def requestImage(self, identifier: str, size: QSize, requestedSize: QSize):
         image = QImage()
-        if identifier.isdecimal():
+        match = re.fullmatch(r"([0-9]{1,18})/([0-9a-f]{64})", identifier)
+        if match:
             uri = self.database.resolve().as_uri() + "?mode=ro"
             with sqlite3.connect(uri, uri=True) as database:
                 row = database.execute(
-                    "SELECT content FROM assets JOIN books ON book=books.id AND digest=cover WHERE books.id=?",
-                    (int(identifier),),
+                    "SELECT content FROM assets JOIN books ON book=books.id AND digest=cover WHERE books.id=? AND digest=?",
+                    (int(match[1]), match[2]),
                 ).fetchone()
             if row:
                 image.loadFromData(row[0])

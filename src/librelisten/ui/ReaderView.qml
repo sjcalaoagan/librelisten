@@ -12,6 +12,9 @@ ColumnLayout {
     signal appearance()
     signal fullscreen()
     property bool hasChapters: true
+    property int matchBook: -1
+    property int matchChapter: -1
+    property int matchSentence: -1
     readonly property bool listening: backend.reading.mode === "listen"
     readonly property bool focused: backend.reading.mode === "focus"
     spacing: 0
@@ -27,6 +30,12 @@ ColumnLayout {
         if (chapter.ready)
             chapter.runJavaScript("window.readerStyle(" + JSON.stringify(backend.readerStyle) + ")")
     }
+    function showMatch() {
+        if (chapter.ready) {
+            const sentence = backend.currentBook.id === matchBook && backend.reading.chapter === matchChapter ? matchSentence : -1
+            chapter.runJavaScript("window.readerMatch(" + sentence + ")")
+        }
+    }
     function time(milliseconds) {
         const total = Math.max(0, Math.floor(milliseconds / 1000))
         return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0")
@@ -35,7 +44,15 @@ ColumnLayout {
         target: backend
         function onPrefsChanged() { reader.styleChapter() }
         function onPositionRequested(force) { reader.place(force) }
+        function onChapterChanged() {
+            if (backend.currentBook.id !== findPanel.bookId) {
+                findField.clear()
+                findPanel.results = []
+                findPanel.searched = false
+            }
+        }
     }
+    Shortcut { sequences: [StandardKey.Find]; onActivated: findPanel.open() }
     QtObject {
         id: chapterBridge
         WebChannel.id: "reader"
@@ -44,6 +61,7 @@ ColumnLayout {
                 chapter.ready = true
                 reader.styleChapter()
                 reader.place(true)
+                reader.showMatch()
             }
         }
         function passage(epoch, sentence) { backend.passage(epoch, sentence) }
@@ -72,7 +90,7 @@ ColumnLayout {
             anchors.leftMargin: 13
             anchors.rightMargin: 13
             spacing: 5
-            Pill { tone: reader.tone; kind: "text"; text: qsTr("‹ Library"); onClicked: reader.leave() }
+            Pill { objectName: "leaveReader"; tone: reader.tone; kind: "text"; text: qsTr("‹ Library"); onClicked: reader.leave() }
             Pill {
                 tone: reader.tone
                 text: qsTr("Chapters")
@@ -104,6 +122,14 @@ ColumnLayout {
                     Accessible.description: selected ? qsTr("Current reader mode") : ""
                     onClicked: backend.setReaderMode(modelData.id)
                 }
+            }
+            Pill {
+                objectName: "findBook"
+                tone: reader.tone
+                kind: "text"
+                text: qsTr("Find")
+                Accessible.name: qsTr("Find in book")
+                onClicked: findPanel.open()
             }
             Pill { tone: reader.tone; kind: "outline"; text: "Aa"; Accessible.name: qsTr("Reading appearance"); onClicked: reader.appearance() }
             Pill {
@@ -376,6 +402,120 @@ ColumnLayout {
             color: reader.tone.sageText
             text: backend.audio.downloadActive ? qsTr("Preparing offline audio · %1 of %2").arg(backend.audio.downloadDone).arg(backend.audio.downloadTotal)
                 : qsTr("Offline audio ready")
+        }
+    }
+    Dialog {
+        id: findPanel
+        objectName: "findInBookDialog"
+        property var results: []
+        property int bookId: -1
+        property bool searched: false
+        property bool truncated: false
+        title: qsTr("Find in book")
+        modal: true
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(reader.width - 38, 588)
+        standardButtons: Dialog.Close
+        onOpened: {
+            bookId = backend.currentBook.id
+            findField.forceActiveFocus()
+            findField.selectAll()
+        }
+
+        function search() {
+            if (!findField.text.trim())
+                return
+            const found = backend.findInBook(findField.text)
+            results = found.matches
+            truncated = found.truncated
+            searched = true
+        }
+
+        ColumnLayout {
+            width: findPanel.availableWidth
+            spacing: 8
+            RowLayout {
+                Layout.fillWidth: true
+                TextField {
+                    id: findField
+                    objectName: "findBookQuery"
+                    Layout.fillWidth: true
+                    Accessible.name: qsTr("Search text in this book")
+                    placeholderText: qsTr("Word or phrase")
+                    maximumLength: 200
+                    onAccepted: findPanel.search()
+                    onTextEdited: {
+                        findPanel.searched = false
+                        findPanel.results = []
+                    }
+                }
+                Pill {
+                    objectName: "submitFindBook"
+                    tone: reader.tone
+                    kind: "primary"
+                    text: qsTr("Search")
+                    enabled: findField.text.trim().length > 0
+                    onClicked: findPanel.search()
+                }
+            }
+            Label {
+                visible: findPanel.searched
+                text: !findPanel.results.length ? qsTr("No matching passages")
+                    : findPanel.truncated ? qsTr("Showing the first %1 matching passages").arg(findPanel.results.length)
+                    : findPanel.results.length === 1 ? qsTr("1 matching passage")
+                    : qsTr("%1 matching passages").arg(findPanel.results.length)
+                color: reader.tone.muted
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(300, findPanel.results.length * 64)
+                visible: findPanel.results.length > 0
+                clip: true
+                contentWidth: availableWidth
+                ListView {
+                    objectName: "findBookResults"
+                    model: findPanel.results
+                    spacing: 3
+                    delegate: ItemDelegate {
+                        required property int index
+                        required property var modelData
+                        objectName: "findBookResult" + index
+                        width: ListView.view.width
+                        implicitHeight: 61
+                        Accessible.name: modelData.title + ". " + modelData.excerpt
+                        contentItem: ColumnLayout {
+                            spacing: 1
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData.title
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                font.weight: Font.DemiBold
+                                color: reader.tone.ink
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData.excerpt
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: reader.tone.muted
+                            }
+                        }
+                        onClicked: {
+                            reader.matchBook = backend.currentBook.id
+                            reader.matchChapter = modelData.chapter
+                            reader.matchSentence = modelData.sentence
+                            findPanel.close()
+                            if (reader.listening)
+                                backend.setReaderMode("read")
+                            backend.jumpTo(modelData.chapter, modelData.sentence)
+                            reader.showMatch()
+                            chapter.forceActiveFocus()
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -18,6 +18,14 @@ For reading without the narration dependencies, omit `--extra narration`. In **V
 - Choose **Settings → Appearance → Reading paper → Sepia** or open **Aa** in the reader. The preview and active reading page update immediately. The app theme and reader paper are independent.
 - Click a passage or use **Play** to start listening. Use the player menu for the sleep timer, volume, and offline audio downloads.
 
+### Find and organize books
+
+- In the reader, choose **Find** or press **Ctrl+F** to search across chapters. Select a result to jump to the matching passage.
+- In **Library**, use **New collection** to create an empty collection, then assign books from **Book details**.
+- To delete a book, open its **⋯** menu in the grid or list and choose **Delete book…**. Confirm to remove its library copy, bookmarks, progress, and cached narration. Imported files stay at their original locations. Deleting a pasted book removes its saved text from LibreListen.
+
+TXT and Markdown support UTF-8 and UTF-16 with a byte order mark.
+
 LibreListen stores its database, model, and audio cache in the platform's application directories. Pass `--data-dir PATH` to use a separate local library and cache. The original source files stay in place.
 
 ## Development status

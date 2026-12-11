@@ -13,7 +13,7 @@ Rectangle {
     Image {
         id: cover
         anchors.fill: parent
-        source: art.book.cover ? "image://covers/" + art.book.id : ""
+        source: art.book.cover ? "image://covers/" + art.book.id + "/" + art.book.cover : ""
         fillMode: Image.PreserveAspectCrop
         sourceSize.width: Math.max(200, art.width * 2)
         sourceSize.height: Math.max(260, art.height * 2)

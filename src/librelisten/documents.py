@@ -1,5 +1,6 @@
 """Convert imported publications into chapters and stable, displayable sentences."""
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from hashlib import sha256
 from html import escape
@@ -49,6 +50,35 @@ class Book:
     assets: dict[str, tuple[str, bytes]]
     cover: str = ""
     notice: str = ""
+
+
+def find_passages(chapters: list[Chapter], query: str, limit: int = 100) -> dict:
+    needle = " ".join(query.casefold().split())
+    matches = []
+    if not needle:
+        return {"matches": matches, "truncated": False}
+    for chapter_index, chapter in enumerate(chapters):
+        sentences = [text.casefold() for text in chapter.sentences]
+        text = " ".join(sentences)
+        position = text.find(needle)
+        if position == -1:
+            continue
+        offsets = []
+        offset = 0
+        for sentence in sentences:
+            offsets.append(offset)
+            offset += len(sentence) + 1
+        while position != -1:
+            sentence_index = bisect_right(offsets, position) - 1
+            if len(matches) >= limit:
+                return {"matches": matches, "truncated": True}
+            end = bisect_right(offsets, position + len(needle) - 1)
+            matches.append({"chapter": chapter_index, "title": chapter.title, "sentence": sentence_index,
+                            "excerpt": " ".join(chapter.sentences[sentence_index:end])})
+            # A passage is a navigation destination, even if it contains several matches.
+            next_offset = offsets[sentence_index + 1] if sentence_index + 1 < len(offsets) else len(text)
+            position = text.find(needle, next_offset)
+    return {"matches": matches, "truncated": False}
 
 
 def sentence_ranges(text: str) -> list[tuple[int, int]]:
@@ -335,9 +365,10 @@ def read_book(path: Path) -> Book:
     if extension not in {".txt", ".md", ".markdown"}:
         raise ValueError("Choose an EPUB, TXT, or Markdown file.")
     try:
-        text = data.decode("utf-8-sig")
+        encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+        text = data.decode(encoding)
     except UnicodeError as exc:
-        raise ValueError("Save this text document with UTF-8 encoding and try again.") from exc
+        raise ValueError("Save this text document as UTF-8 or UTF-16 with a byte order mark and try again.") from exc
     if extension == ".txt":
         return plain_book(text, path.stem)
     return _from_markdown(text, path.stem, data, path.resolve().parent)

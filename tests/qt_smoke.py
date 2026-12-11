@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from PySide6.QtCore import QEventLoop, QMetaObject, QObject, QTimer, QUrl, Slot
+from PySide6.QtCore import QEventLoop, QMetaObject, QObject, Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlComponent
 from PySide6.QtTest import QTest
@@ -70,6 +70,21 @@ def run():
         def click(control):
             assert QMetaObject.invokeMethod(control, "click"), control.objectName()
 
+        def find_item(item, name):
+            if item.objectName() == name:
+                return item
+            if item.objectName() == "chapterWebView":
+                return None
+            for child in item.childItems():
+                found = find_item(child, name)
+                if found:
+                    return found
+            return None
+
+        def control(name):
+            return until(lambda: window.findChild(QObject, name) or find_item(window.contentItem(), name),
+                         f"Missing control: {name}")
+
         screenshot("home")
         paste = window.findChild(QObject, "pasteDialog")
         assert QMetaObject.invokeMethod(paste, "open")
@@ -80,6 +95,7 @@ def run():
         click(window.findChild(QObject, "openPastedText"))
         until(lambda: window.property("screen") == "Reader", "Paste action did not open the reader")
         assert controller.books[0]["format"] == "Pasted text"
+        pasted_id = controller.currentBook["id"]
         assert not paste.property("visible")
         reader = until(lambda: window.findChild(QObject, "chapterWebView"), "Reader view missing")
         until(lambda: reader.property("ready"), f"Reader WebChannel did not load: {messages}")
@@ -150,25 +166,67 @@ QtObject {
             click(window.findChild(QObject, "playButton"))
             until(lambda: controller.audio["status"] == "Playing", "Cached playback did not work without the model.")
             controller.togglePlayback()
+
+        markdown = home / "Harbor.md"
+        markdown.write_text("# Coast\n\nThere was an old clock.\n\n## Harbor\n\nSee the **blue lantern** here.\n", encoding="utf-16")
+        controller.importFiles([QUrl.fromLocalFile(str(markdown))])
+        until(lambda: controller.currentBook.get("title") == "Harbor", "Markdown did not open")
+        imported_id = controller.currentBook["id"]
+        QTest.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        until(lambda: control("findInBookDialog").property("visible"), "Ctrl+F did not open Find in Book")
+        control("findBookQuery").setProperty("text", "BLUE LANTERN")
+        click(control("submitFindBook"))
+        results = control("findBookResults")
+        screenshot("find-dialog")
+        click(until(lambda: results.property("currentItem"), "No search result was rendered"))
+        until(lambda: controller.reading["chapter"] == 1 and reader.property("ready"), "Search did not open the second chapter")
+        until(lambda: "blue lantern" in dom("[...document.querySelectorAll('.found')].map(node => node.textContent).join('')"),
+              "Search did not mark the matching passage")
+        screenshot("find-in-book")
+
+        click(control("leaveReader"))
+        click(control("newCollection"))
+        control("collectionName").setProperty("text", "Reference")
+        click(control("saveCollection"))
+        assert controller.collections == ["Reference"]
+        until(lambda: control("collectionFilter").property("count") == 2, "Empty collection is missing from filters")
+
+        def open_delete(book_id):
+            actions = control(f"bookActions{book_id}")
+            click(actions)
+            menu = actions.property("actionMenu")
+            until(lambda: menu.property("visible"), "Book actions did not open")
+            name = f"deleteBookAction{book_id}"
+            action = until(lambda: menu.findChild(QObject, name) or find_item(menu.property("contentItem"), name),
+                           "Missing Delete book action")
+            click(action)
+            until(lambda: control("deleteBookDialog").property("visible"), "Delete confirmation did not open")
+
+        open_delete(imported_id)
+        screenshot("delete-confirmation")
+        click(control("cancelDeleteBook"))
+        assert imported_id in [book["id"] for book in controller.books]
+        open_delete(imported_id)
+        click(control("confirmDeleteBook"))
+        assert imported_id not in [book["id"] for book in controller.books]
+        assert markdown.is_file(), "Deleting a book removed its original file"
+        open_delete(pasted_id)
+        click(control("confirmDeleteBook"))
+        assert not controller.books
+        assert not controller.library.bookmarks(pasted_id)
+        until(lambda: not controller.playback.deleted_books, "Book audio cleanup did not finish")
+        assert not controller.playback.cache.stats()[0], "Deleted book audio remained in cache"
+
         window.setProperty("screen", "Voice Studio")
         screenshot("voice-studio")
         window.setProperty("screen", "Settings")
         panel = until(lambda: window.findChild(QObject, "settingsPanel"), "Settings panel missing")
         assert panel.property("width") >= 440, f"Settings editor is clipped: {panel.property('width')}"
-        def find_item(item, name):
-            if item.objectName() == name:
-                return item
-            for child in item.childItems():
-                found = find_item(child, name)
-                if found:
-                    return found
-            return None
-
         category = until(lambda: find_item(window.contentItem(), "settingsCategory0"), "Appearance control missing")
         selected_text_color = category.property("contentItem").property("color").name()
         screenshot("settings")
         assert selected_text_color == "#f2d5dc", f"Dark selected navigation foreground: {selected_text_color}"
-    print("Native paste, local storage, Qt WebChannel, live Sepia, and bookmarks passed."
+    print("Native paste, Find in Book, library deletion, collections, live Sepia, and bookmarks passed."
           + (" Real CPU narration, cache, and sentence advance passed." if args.model else ""))
 
 

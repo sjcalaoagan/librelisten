@@ -7,7 +7,7 @@ import sqlite3
 
 from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 
-from .documents import plain_book, read_book
+from .documents import find_passages, plain_book, read_book
 from .library import Library
 from .playback import Playback
 from .speech import Segment, VOICES
@@ -58,8 +58,11 @@ class Controller(QObject):
         self.playback.error.connect(self.message)
         self.playback.selected.connect(self._on_audio_selection)
         self.playback.finished.connect(self._finished_book)
+        self.playback.book_audio_removed.connect(self._complete_audio_deletion)
         for key in ("voice", "speed", "volume", "buffer", "cacheLimit"):
             self._apply_setting(key, self.prefs[key])
+        for deletion in self.library.pending_audio_deletions():
+            self.playback.forget_book(deletion["revision"], deletion["chapters"])
 
         self.checkpoint = QTimer(self)
         self.checkpoint.setInterval(3000)
@@ -69,6 +72,10 @@ class Controller(QObject):
     @Property("QVariantList", notify=libraryChanged)
     def books(self):
         return self.library.entries()
+
+    @Property("QVariantList", notify=libraryChanged)
+    def collections(self):
+        return self.library.collections()
 
     @Property("QVariantMap", notify=prefsChanged)
     def settings(self):
@@ -296,16 +303,53 @@ class Controller(QObject):
             return
         self.libraryChanged.emit()
 
-    @Slot(int)
+    @Slot(str, result=bool)
+    def createCollection(self, name: str):
+        try:
+            self.library.create_collection(name)
+        except ValueError as exc:
+            self.message.emit(str(exc))
+            return False
+        except sqlite3.Error:
+            LOG.warning("Could not create a collection")
+            self.message.emit("The collection could not be saved. Try again in a moment.")
+            return False
+        self.libraryChanged.emit()
+        return True
+
+    @Slot(int, result=bool)
     def removeBook(self, book_id: int):
+        try:
+            removed = self.library.delete(book_id)
+        except sqlite3.Error:
+            LOG.warning("Could not delete book from the library")
+            self.message.emit("The book could not be deleted. Try again in a moment.")
+            return False
+        if removed is None:
+            self.message.emit("This book is already out of your library.")
+            self.libraryChanged.emit()
+            return True
         if self.book and self.book["id"] == book_id:
             self.playback.configure([], 0, 0)
             self.book = None
             self.chapters = []
             self._reload()
             self.pageRequested.emit("Library")
-        self.library.delete(book_id)
+        self.playback.forget_book(removed["revision"], removed["chapters"])
         self.libraryChanged.emit()
+        self.message.emit("Book deleted from your library.")
+        return True
+
+    @Slot(str)
+    def _complete_audio_deletion(self, revision: str):
+        try:
+            self.library.finish_audio_deletion(revision)
+        except sqlite3.Error:
+            LOG.warning("Could not mark the book audio cleanup complete")
+
+    @Slot(str, result="QVariantMap")
+    def findInBook(self, query: str):
+        return find_passages(self.chapters, query)
 
     @Slot(int, int)
     def jumpTo(self, chapter: int, sentence: int):

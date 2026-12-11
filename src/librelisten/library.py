@@ -35,6 +35,11 @@ CREATE TABLE preferences (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 PRAGMA user_version = 1;
 """
 
+AUDIO_DELETION_MIGRATION = """
+CREATE TABLE pending_audio_deletions (revision TEXT PRIMARY KEY, chapters TEXT NOT NULL);
+PRAGMA user_version = 2;
+"""
+
 
 class Library:
     def __init__(self, database: Path):
@@ -43,8 +48,11 @@ class Library:
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys = ON")
         self.connection.execute("PRAGMA journal_mode = WAL")
-        if self.connection.execute("PRAGMA user_version").fetchone()[0] == 0:
+        version = self.connection.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
             self.connection.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nCOMMIT;")
+        if version < 2:
+            self.connection.executescript("BEGIN IMMEDIATE;\n" + AUDIO_DELETION_MIGRATION + "\nCOMMIT;")
 
     def add(self, book: Book) -> int:
         with self.connection:
@@ -132,9 +140,31 @@ class Library:
                     "INSERT OR IGNORE INTO memberships SELECT ?,name FROM collections WHERE name=?", (book_id, name),
                 )
 
+    def collections(self) -> list[str]:
+        return [row["name"] for row in self.connection.execute("SELECT name FROM collections ORDER BY name")]
+
+    def create_collection(self, name: str):
+        name = name.strip()
+        if not name or len(name) > 80 or "," in name:
+            raise ValueError("Use a collection name of 1 to 80 characters without commas.")
+        with self.connection:
+            self.connection.execute("INSERT OR IGNORE INTO collections VALUES(?)", (name,))
+
     def delete(self, book_id: int):
         with self.connection:
-            self.connection.execute("DELETE FROM books WHERE id=?", (book_id,))
+            removed = self.connection.execute(
+                "DELETE FROM books WHERE id=? RETURNING revision,chapters", (book_id,),
+            ).fetchone()
+            if removed:
+                self.connection.execute("INSERT OR IGNORE INTO pending_audio_deletions VALUES (?,?)", tuple(removed))
+            return removed
+
+    def pending_audio_deletions(self):
+        return self.connection.execute("SELECT revision,chapters FROM pending_audio_deletions").fetchall()
+
+    def finish_audio_deletion(self, revision: str):
+        with self.connection:
+            self.connection.execute("DELETE FROM pending_audio_deletions WHERE revision=?", (revision,))
 
     def toggle_bookmark(self, book_id: int, chapter: int, sentence: int):
         coordinates = (book_id, chapter, sentence)

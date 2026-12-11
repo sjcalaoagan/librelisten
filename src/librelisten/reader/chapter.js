@@ -12,6 +12,7 @@ for (const node of nodes) {
 
 let bridge;
 let active = [];
+let found = [];
 let moving = false;
 let manual = false;
 let reportScroll;
@@ -30,6 +31,12 @@ window.readerStyle = properties => {
   for (const [name, value] of Object.entries(properties)) {
     document.documentElement.style.setProperty("--" + name, value);
   }
+};
+
+window.readerMatch = sentence => {
+  for (const node of found) node.classList.remove("found");
+  found = nodes.filter(node => node.dataset.s === String(sentence));
+  for (const node of found) node.classList.add("found");
 };
 
 window.readerPosition = (sentence, highlight, follow, force) => {

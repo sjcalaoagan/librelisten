@@ -21,7 +21,7 @@ Button {
 
     contentItem: Text {
         text: control.text
-        color: control.kind === "primary" ? control.tone.primaryText :
+        color: control.kind === "danger" ? control.tone.error : control.kind === "primary" ? control.tone.primaryText :
                (control.selected ? control.tone.blushText : (control.kind === "text" ? control.tone.primary : control.tone.ink))
         font: control.font
         textFormat: Text.PlainText
@@ -35,7 +35,7 @@ Button {
                 control.selected ? control.tone.blush :
                 (control.down || control.hovered ? control.tone.raised :
                 (control.kind === "tonal" ? control.tone.panel : "transparent"))
-        border.width: control.visualFocus ? 2 : (control.kind === "outline" ? 1 : 0)
+        border.width: control.visualFocus ? 2 : (["outline", "danger"].includes(control.kind) ? 1 : 0)
         border.color: control.visualFocus ? (control.kind === "primary" ? control.tone.primaryText : control.tone.focus) : control.tone.outline
         Behavior on color { ColorAnimation { duration: control.motionDuration } }
     }

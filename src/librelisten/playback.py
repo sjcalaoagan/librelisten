@@ -23,6 +23,7 @@ class Playback(QObject):
     error = Signal(str)
     work_done = Signal(object, object, object)
     install_progress = Signal(int)
+    book_audio_removed = Signal(str)
 
     def __init__(self, model: Path, cache: Path, parent: QObject | None = None):
         super().__init__(parent)
@@ -59,6 +60,7 @@ class Playback(QObject):
         self.status = "Ready"
         self.pending = None
         self.failed_prefetch = None
+        self.deleted_books: dict[str, str] = {}
         self.offline = deque()
         self.download_done = 0
         self.download_total = 0
@@ -143,6 +145,9 @@ class Playback(QObject):
         if segment is None:
             return
         self.status = "Buffering" if buffering else "Generating"
+        if segment.revision in self.deleted_books:
+            self.changed.emit()
+            return
         cached = self.cache.read(self._key(segment))
         if cached:
             self._load(segment, cached[0])
@@ -279,6 +284,12 @@ class Playback(QObject):
     def _schedule_next(self):
         if self.pending is not None:
             return
+        if self.deleted_books:
+            revision, chapters = next(iter(self.deleted_books.items()))
+            self._submit(("delete", self.epoch, revision), lambda: self.cache.remove_book(
+                revision, chapters, self.provider.identity,
+            ))
+            return
         if self.intent and self.segment is not None:
             current_key = self._key(self.segment)
             if current_key != self.loading_key:
@@ -324,7 +335,14 @@ class Playback(QObject):
             return
         self.pending = None
         kind, epoch, key = job
-        if kind == "install":
+        if kind == "delete":
+            self.deleted_books.pop(key, None)
+            if error is not None:
+                LOG.warning("Book audio cleanup failed (%s)", type(error).__name__)
+                self.error.emit("Book deleted. Some downloaded audio could not be removed from the cache.")
+            else:
+                self.book_audio_removed.emit(key)
+        elif kind == "install":
             self.installing = False
             if error is not None and not isinstance(error, InterruptedError):
                 LOG.warning("Model installation failed (%s)", type(error).__name__)
@@ -399,6 +417,10 @@ class Playback(QObject):
         self.download_total = self.download_done = 0
         self.changed.emit()
 
+    def forget_book(self, revision: str, chapters: str):
+        self.deleted_books[revision] = chapters
+        self._schedule_next()
+
     def clean_cache(self, limit: int):
         if self.pending is not None:
             return
@@ -416,5 +438,13 @@ class Playback(QObject):
     def shutdown(self):
         self.stop()
         self.cancel_install.set()
+        self.pending = None
         self.worker.shutdown(wait=True, cancel_futures=True)
+        for revision, chapters in self.deleted_books.items():
+            try:
+                self.cache.remove_book(revision, chapters, self.provider.identity)
+            except (ValueError, OSError):
+                LOG.warning("Book audio cleanup could not finish during shutdown")
+            else:
+                self.book_audio_removed.emit(revision)
         self.provider.close()
