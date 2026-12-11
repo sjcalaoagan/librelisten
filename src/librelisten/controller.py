@@ -1,0 +1,492 @@
+"""Connect QML to the local library, reader state, and narration services."""
+
+from concurrent.futures import ThreadPoolExecutor
+import logging
+from pathlib import Path
+import sqlite3
+
+from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
+
+from .documents import plain_book, read_book
+from .library import Library
+from .playback import Playback
+from .speech import Segment, VOICES
+
+
+LOG = logging.getLogger(__name__)
+DEFAULTS = {
+    "theme": "light", "paper": "match", "font": "serif", "size": 20, "width": 680, "leading": 1.85,
+    "weight": 400, "spacing": 0, "highlight": "sentence", "highlightColor": "rose", "follow": True,
+    "contrast": False, "motion": False, "speed": 1.0, "volume": 80, "buffer": 45, "cacheLimit": 2,
+    "voice": "af_heart", "onboarded": False,
+}
+PAPERS = {
+    "light": ["#fdfbf8", "#2c2524", "#594d4b", "#915568", "#eddae1", "#dfe8d6", "#ecdfbf"],
+    "dark": ["#1e1c1b", "#f4e8e3", "#cbbab4", "#e6afc1", "#483b3e", "#414e3b", "#594826"],
+    "sepia": ["#f5ebd7", "#362a25", "#624f42", "#765161", "#e7cfbf", "#d0d7b6", "#e7d5a6"],
+}
+
+
+class Controller(QObject):
+    libraryChanged = Signal()
+    prefsChanged = Signal()
+    chapterChanged = Signal()
+    readingChanged = Signal()
+    pageRequested = Signal(str)
+    positionRequested = Signal(bool)
+    audioChanged = Signal()
+    importingChanged = Signal()
+    message = Signal(str)
+    imported = Signal(object, object)
+
+    def __init__(self, database: Path, data: Path, cache: Path, parent=None):
+        super().__init__(parent)
+        self.library = Library(database)
+        self.prefs = DEFAULTS | self.library.get_settings()
+        self.book = None
+        self.chapters = []
+        self.chapter_index = 0
+        self.sentence = 0
+        self.epoch = 0
+        self.following = self.prefs["follow"]
+        self.mode = "read"
+        self.importing = False
+        self.import_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-import")
+        self.imported.connect(self._import_finished)
+        self.playback = Playback(data / "models" / "kokoro-v1.0-int8", cache / "audio", self)
+        self.playback.changed.connect(self.audioChanged)
+        self.playback.error.connect(self.message)
+        self.playback.selected.connect(self._on_audio_selection)
+        self.playback.finished.connect(self._finished_book)
+        for key in ("voice", "speed", "volume", "buffer", "cacheLimit"):
+            self._apply_setting(key, self.prefs[key])
+
+        self.checkpoint = QTimer(self)
+        self.checkpoint.setInterval(3000)
+        self.checkpoint.timeout.connect(self._save_audio_if_playing)
+        self.checkpoint.start()
+
+    @Property("QVariantList", notify=libraryChanged)
+    def books(self):
+        return self.library.entries()
+
+    @Property("QVariantMap", notify=prefsChanged)
+    def settings(self):
+        return self.prefs.copy()
+
+    @Property("QVariantMap", notify=prefsChanged)
+    def readerStyle(self):
+        kind = self.prefs["theme"] if self.prefs["paper"] == "match" else self.prefs["paper"]
+        colors = PAPERS[kind]
+        font = {"serif": "Georgia, 'Noto Serif', serif", "sans": "system-ui, sans-serif",
+                "wide": "Verdana, system-ui, sans-serif"}[self.prefs["font"]]
+        mark = colors[3]
+        if self.prefs["contrast"]:
+            mark = "#f2d5dc" if kind == "dark" else "#55333f"
+        highlight = {"rose": 4, "sage": 5, "amber": 6}[self.prefs["highlightColor"]]
+        return {"paper": colors[0], "ink": colors[1], "muted": colors[2], "mark": mark,
+                "highlight": colors[highlight], "font": font, "size": f'{self.prefs["size"]}px',
+                "width": f'{self.prefs["width"]}px', "leading": str(self.prefs["leading"]),
+                "weight": str(self.prefs["weight"]), "spacing": f'{self.prefs["spacing"]}em'}
+
+    @Property("QVariantMap", notify=chapterChanged)
+    def currentBook(self):
+        if not self.book:
+            return {}
+        return {key: self.book[key] for key in ("id", "title", "author", "cover", "notice")}
+
+    @Property("QVariantList", notify=chapterChanged)
+    def chapterList(self):
+        return [item.title for item in self.chapters]
+
+    @Property("QVariantMap", notify=readingChanged)
+    def reading(self):
+        if not self.book:
+            return {}
+        marks = self.library.bookmarks(self.book["id"])
+        prior_count = sum(len(chapter.sentences) for chapter in self.chapters[:self.chapter_index])
+        total = sum(len(chapter.sentences) for chapter in self.chapters)
+        count = len(self.chapters[self.chapter_index].sentences)
+        chapter_progress = round(100 * self.sentence / max(1, count))
+        return {"chapter": self.chapter_index, "sentence": self.sentence, "mode": self.mode,
+                "following": self.following, "bookmarks": marks, "chapterProgress": chapter_progress,
+                "bookmarked": {"chapter": self.chapter_index, "sentence": self.sentence} in marks,
+                "progress": 100 if self.book["finished"] else min(99, round(100 * (prior_count + self.sentence) / max(1, total)))}
+
+    @Property(QUrl, notify=chapterChanged)
+    def chapterUrl(self):
+        return QUrl(f"librelisten://reader/chapter/{self.epoch}") if self.book else QUrl()
+
+    @Property("QVariantList", constant=True)
+    def voices(self):
+        return [{"id": key, "name": voice[0], "language": voice[1]} for key, voice in VOICES.items()]
+
+    @Property("QVariantMap", notify=audioChanged)
+    def audio(self):
+        media = self.playback
+        segment = media.segment
+        return {
+            "status": media.status, "playing": media.intent, "position": int(media.player.position()),
+            "chapter": segment.chapter if segment else self.chapter_index,
+            "sentence": segment.sentence if segment else self.sentence,
+            "duration": int(media.player.duration()), "seekable": media.player.isSeekable(),
+            "available": media.provider.available(), "installing": media.installing,
+            "modelPresent": media.provider.directory.exists(), "installValue": media.install_value,
+            "downloadDone": media.download_done, "downloadTotal": media.download_total,
+            "downloadActive": bool(media.offline), "sleep": media.sleep.isActive(),
+        }
+
+    @Property(bool, notify=importingChanged)
+    def importingDocument(self):
+        return self.importing
+
+    def _apply_setting(self, name, value):
+        if name == "speed":
+            self.playback.player.setPlaybackRate(value)
+        elif name == "volume":
+            self.playback.output.setVolume(value / 100)
+            self.playback.preview_output.setVolume(value / 100)
+        elif name == "voice":
+            self.playback.set_voice(value)
+        elif name == "buffer":
+            self.playback.buffer_seconds = value
+        elif name == "cacheLimit":
+            self.playback.limit = value * 1024 ** 3
+
+    @Slot(str, "QVariant")
+    def setSetting(self, name: str, value):
+        choices = {
+            "theme": ("light", "dark"), "paper": ("match", "light", "dark", "sepia"),
+            "font": ("serif", "sans", "wide"), "highlight": ("sentence", "paragraph", "off"),
+            "highlightColor": ("rose", "sage", "amber"), "voice": tuple(VOICES),
+            "speed": (.75, 1, 1.25, 1.5, 2), "cacheLimit": (1, 2, 5, 10),
+        }
+        numbers = {"size": (14, 34), "width": (420, 860), "leading": (1.3, 2.2),
+                   "spacing": (0, .12), "weight": (400, 600), "volume": (0, 100), "buffer": (15, 120)}
+        if name not in DEFAULTS:
+            return
+        if name in choices and value not in choices[name]:
+            return
+        if name in numbers:
+            low, high = numbers[name]
+            if not isinstance(value, (float, int)) or not low <= value <= high:
+                return
+        if isinstance(DEFAULTS[name], bool) and not isinstance(value, bool):
+            return
+        if self.prefs[name] == value:
+            return
+        self.prefs[name] = value
+        self.library.set_setting(name, value)
+        self._apply_setting(name, value)
+        self.prefsChanged.emit()
+        if name == "follow":
+            self.following = value
+            self.readingChanged.emit()
+            self.positionRequested.emit(value)
+        elif name == "highlight":
+            self.positionRequested.emit(False)
+
+    @Slot(str, str)
+    def pasteText(self, title: str, text: str):
+        self._import(lambda: [plain_book(text, title=title, source_format="Pasted text")])
+
+    @Slot("QVariantList")
+    def importFiles(self, urls):
+        def load():
+            results = []
+            for url in urls:
+                path = Path(QUrl(url).toLocalFile())
+                try:
+                    results.append(read_book(path))
+                except (OSError, ValueError) as exc:
+                    results.append(f"{path.name}: {exc}" if isinstance(exc, ValueError) else f"Could not open {path.name}.")
+            return results
+
+        if urls:
+            self._import(load)
+
+    def _import(self, callback):
+        if self.importing:
+            return
+        self.importing = True
+        self.importingChanged.emit()
+        future = self.import_worker.submit(callback)
+
+        def completed(result):
+            try:
+                contents = result.result()
+            except Exception as exc:
+                self.imported.emit([], exc)
+            else:
+                self.imported.emit(contents, None)
+
+        future.add_done_callback(completed)
+
+    def _import_finished(self, contents, error):
+        self.importing = False
+        self.importingChanged.emit()
+        if error:
+            LOG.info("Document import ended with %s", type(error).__name__)
+            self.message.emit(str(error) if isinstance(error, ValueError) else "The document could not be imported.")
+            return
+        added = []
+        problems = []
+        for item in contents:
+            if isinstance(item, str):
+                problems.append(item)
+            else:
+                try:
+                    added.append(self.library.add(item))
+                except sqlite3.Error:
+                    LOG.warning("Could not persist imported document")
+                    problems.append("Could not save a book to the library. Check free storage.")
+        self.libraryChanged.emit()
+        if len(added) == 1:
+            self.openBook(added[0])
+        elif added:
+            self.pageRequested.emit("Library")
+        if problems:
+            self.message.emit("\n".join(problems))
+
+    @Slot(int)
+    def openBook(self, book_id: int):
+        self._save_audio()
+        try:
+            self.book, self.chapters = self.library.open(book_id)
+        except (ValueError, IndexError) as exc:
+            self.message.emit(str(exc))
+            return
+        self.chapter_index = min(max(self.book["chapter"], 0), len(self.chapters) - 1)
+        sentences = self.chapters[self.chapter_index].sentences
+        self.sentence = min(max(self.book["sentence"], 0), max(0, len(sentences) - 1))
+        self.mode = "read"
+        self.following = self.prefs["follow"]
+        segments = [
+            Segment(self.book["revision"], chapter, sentence, text)
+            for chapter, content in enumerate(self.chapters)
+            for sentence, text in enumerate(content.sentences)
+        ]
+        offset = self.book["audio_ms"] if (self.chapter_index, self.sentence) == (
+            self.book["audio_chapter"], self.book["audio_sentence"],
+        ) else 0
+        self.playback.configure(segments, self.chapter_index, self.sentence, offset)
+        self._reload()
+        self.pageRequested.emit("Reader")
+        self.libraryChanged.emit()
+        if self.book["notice"]:
+            self.message.emit(self.book["notice"])
+
+    def _reload(self):
+        self.epoch += 1
+        self.chapterChanged.emit()
+        self.readingChanged.emit()
+
+    @Slot()
+    def leaveReader(self):
+        self._save_audio()
+        self.playback.pause()
+        self.libraryChanged.emit()
+
+    @Slot(int, str, str, str)
+    def editBook(self, book_id: int, title: str, author: str, collections: str):
+        try:
+            self.library.edit(book_id, title, author, collections.split(","))
+        except ValueError as exc:
+            self.message.emit(str(exc))
+            return
+        self.libraryChanged.emit()
+
+    @Slot(int)
+    def removeBook(self, book_id: int):
+        if self.book and self.book["id"] == book_id:
+            self.playback.configure([], 0, 0)
+            self.book = None
+            self.chapters = []
+            self._reload()
+            self.pageRequested.emit("Library")
+        self.library.delete(book_id)
+        self.libraryChanged.emit()
+
+    @Slot(int, int)
+    def jumpTo(self, chapter: int, sentence: int):
+        if not 0 <= chapter < len(self.chapters):
+            return
+        self._save_audio()
+        was_playing = self.playback.intent
+        self.following = self.prefs["follow"]
+        previous = self.chapter_index
+        self.chapter_index = chapter
+        self.sentence = max(0, min(sentence, len(self.chapters[chapter].sentences) - 1))
+        self.playback.choose(chapter, self.sentence, was_playing)
+        self.library.progress(self.book["id"], chapter, self.sentence)
+        if previous != chapter:
+            self._reload()
+        else:
+            self.readingChanged.emit()
+            self.positionRequested.emit(True)
+
+    @Slot(str)
+    def setReaderMode(self, mode: str):
+        if mode in {"read", "listen", "focus"}:
+            self.mode = mode
+            self.readingChanged.emit()
+
+    @Slot(int, int)
+    def passage(self, epoch: int, sentence: int):
+        if self._valid_anchor(epoch, sentence):
+            self.jumpTo(self.chapter_index, sentence)
+            if not self.playback.intent:
+                self.playback.play()
+
+    def _valid_anchor(self, epoch, sentence):
+        return self.book and epoch == self.epoch and 0 <= sentence < len(self.chapters[self.chapter_index].sentences)
+
+    @Slot(int)
+    def manualScroll(self, epoch: int):
+        if epoch == self.epoch and self.following:
+            self.following = False
+            self.readingChanged.emit()
+
+    @Slot(int, int)
+    def readPosition(self, epoch: int, sentence: int):
+        if self._valid_anchor(epoch, sentence) and not self.playback.intent and self.sentence != sentence:
+            self.sentence = sentence
+            self.library.progress(self.book["id"], self.chapter_index, sentence)
+            self.readingChanged.emit()
+
+    @Slot()
+    def followNarration(self):
+        self.following = True
+        segment = self.playback.segment
+        if segment:
+            previous = self.chapter_index
+            self.chapter_index, self.sentence = segment.chapter, segment.sentence
+            self.library.progress(self.book["id"], segment.chapter, segment.sentence)
+            if previous != self.chapter_index:
+                self._reload()
+                return
+        self.readingChanged.emit()
+        self.positionRequested.emit(True)
+
+    @Slot()
+    def bookmark(self):
+        if self.book:
+            self.library.toggle_bookmark(self.book["id"], self.chapter_index, self.sentence)
+            self.readingChanged.emit()
+
+    @Slot()
+    def togglePlayback(self):
+        if self.playback.intent:
+            self._save_audio()
+            self.playback.pause()
+        elif self.book:
+            segment = self.playback.segment
+            if not segment or (segment.chapter, segment.sentence) != (self.chapter_index, self.sentence):
+                self.playback.choose(self.chapter_index, self.sentence)
+            self.playback.play()
+            self.positionRequested.emit(False)
+
+    @Slot(int)
+    def skipSentence(self, step: int):
+        if self.book:
+            self.playback.jump(step)
+
+    @Slot(int)
+    def skipSeconds(self, seconds: int):
+        if self.book:
+            self.playback.skip(seconds)
+
+    @Slot(int)
+    def seek(self, value: int):
+        self.playback.seek(value)
+        self._save_audio()
+
+    @Slot(int)
+    def sleepTimer(self, minutes: int):
+        self.playback.sleep.stop()
+        if 0 < minutes <= 120:
+            self.playback.sleep.start(minutes * 60_000)
+        self.audioChanged.emit()
+
+    @Slot(str)
+    def previewVoice(self, voice: str):
+        if voice in VOICES:
+            self.playback.preview_voice(voice)
+
+    @Slot()
+    def installModel(self):
+        self.playback.install()
+
+    @Slot(QUrl)
+    def importModel(self, folder: QUrl):
+        if folder.isLocalFile():
+            self.playback.install(Path(folder.toLocalFile()))
+
+    @Slot()
+    def cancelInstallation(self):
+        self.playback.cancel_install.set()
+
+    @Slot()
+    def removeModel(self):
+        try:
+            self.playback.remove_model()
+        except OSError:
+            self.message.emit("Could not remove the model files. Check their permissions.")
+
+    @Slot(bool)
+    def downloadAudio(self, whole_book: bool):
+        self.playback.download(None if whole_book else self.chapter_index)
+
+    @Slot()
+    def cancelDownload(self):
+        self.playback.cancel_download()
+
+    @Slot()
+    def clearCache(self):
+        if self.playback.pending is not None:
+            self.message.emit("Wait for the current audio task before clearing the cache.")
+            return
+        self.playback.clean_cache(0)
+        self.message.emit("Unused audio cache cleared. Offline downloads were kept.")
+
+    @Slot(result=str)
+    def cacheUsage(self):
+        count, used = self.playback.cache.stats()
+        return f"{used / (1024 ** 2):.1f} MiB · {count} cached segments"
+
+    def _save_audio(self):
+        segment = self.playback.segment
+        if self.book and segment and self.playback.loading_path is not None:
+            offset = int(self.playback.player.position())
+            self.library.audio_progress(self.book["id"], segment.chapter, segment.sentence, offset)
+
+    def _save_audio_if_playing(self):
+        if self.playback.intent:
+            self._save_audio()
+
+    def _on_audio_selection(self, segment: Segment):
+        previous = self.chapter_index
+        self.library.audio_progress(self.book["id"], segment.chapter, segment.sentence, self.playback.resume_ms)
+        if previous != segment.chapter and not self.following:
+            self.positionRequested.emit(False)
+            return
+        self.chapter_index, self.sentence = segment.chapter, segment.sentence
+        self.library.progress(self.book["id"], self.chapter_index, self.sentence)
+        if previous != self.chapter_index:
+            self._reload()
+        else:
+            self.readingChanged.emit()
+            self.positionRequested.emit(False)
+
+    def _finished_book(self):
+        if self.book:
+            self.library.finish(self.book["id"])
+            self.book["finished"] = 1
+            self.readingChanged.emit()
+            self.libraryChanged.emit()
+
+    def shutdown(self):
+        self._save_audio()
+        self.import_worker.shutdown(wait=True, cancel_futures=True)
+        self.playback.shutdown()
+        self.library.connection.close()

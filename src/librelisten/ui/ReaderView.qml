@@ -1,0 +1,381 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtWebChannel
+import QtWebEngine
+
+ColumnLayout {
+    id: reader
+    required property QtObject tone
+    signal leave()
+    signal openStudio()
+    signal appearance()
+    signal fullscreen()
+    property bool hasChapters: true
+    readonly property bool listening: backend.reading.mode === "listen"
+    readonly property bool focused: backend.reading.mode === "focus"
+    spacing: 0
+
+    function place(force) {
+        if (!chapter.ready)
+            return
+        chapter.runJavaScript("window.readerPosition(" + JSON.stringify(backend.reading.sentence || 0) + ","
+            + JSON.stringify(backend.audio.chapter === backend.reading.chapter ? chapter.highlight : "off") + "," + JSON.stringify(backend.reading.following) + ","
+            + JSON.stringify(force) + ")")
+    }
+    function styleChapter() {
+        if (chapter.ready)
+            chapter.runJavaScript("window.readerStyle(" + JSON.stringify(backend.readerStyle) + ")")
+    }
+    function time(milliseconds) {
+        const total = Math.max(0, Math.floor(milliseconds / 1000))
+        return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0")
+    }
+    Connections {
+        target: backend
+        function onPrefsChanged() { reader.styleChapter() }
+        function onPositionRequested(force) { reader.place(force) }
+    }
+    QtObject {
+        id: chapterBridge
+        WebChannel.id: "reader"
+        function ready(epoch) {
+            if (chapter.url.toString().endsWith("/" + String(epoch))) {
+                chapter.ready = true
+                reader.styleChapter()
+                reader.place(true)
+            }
+        }
+        function passage(epoch, sentence) { backend.passage(epoch, sentence) }
+        function manualScroll(epoch) { backend.manualScroll(epoch) }
+        function readPosition(epoch, sentence) { backend.readPosition(epoch, sentence) }
+        function key(epoch, action) {
+            if (!chapter.url.toString().endsWith("/" + String(epoch)))
+                return
+            switch (action) {
+            case "toggle": backend.togglePlayback(); break
+            case "rewind": backend.skipSeconds(-10); break
+            case "forward": backend.skipSeconds(10); break
+            }
+        }
+    }
+    WebChannel {
+        id: channel
+        registeredObjects: [chapterBridge]
+    }
+    Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: 62
+        color: reader.tone.low
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 13
+            anchors.rightMargin: 13
+            spacing: 5
+            Pill { tone: reader.tone; kind: "text"; text: qsTr("‹ Library"); onClicked: reader.leave() }
+            Pill {
+                tone: reader.tone
+                text: qsTr("Chapters")
+                selected: reader.hasChapters && !reader.focused
+                onClicked: {
+                    if (reader.focused)
+                        backend.setReaderMode("read")
+                    reader.hasChapters = !reader.hasChapters
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                Layout.leftMargin: 8
+                text: backend.currentBook.title || ""
+                textFormat: Text.PlainText
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
+                color: reader.tone.ink
+                font.weight: Font.DemiBold
+            }
+            Repeater {
+                model: [{id: "read", name: qsTr("Read & listen")}, {id: "listen", name: qsTr("Listen only")}, {id: "focus", name: qsTr("Focus")}]
+                Pill {
+                    required property var modelData
+                    tone: reader.tone
+                    text: modelData.name
+                    kind: "flat"
+                    selected: backend.reading.mode === modelData.id
+                    Accessible.description: selected ? qsTr("Current reader mode") : ""
+                    onClicked: backend.setReaderMode(modelData.id)
+                }
+            }
+            Pill { tone: reader.tone; kind: "outline"; text: "Aa"; Accessible.name: qsTr("Reading appearance"); onClicked: reader.appearance() }
+            Pill {
+                tone: reader.tone
+                text: backend.reading.bookmarked ? "◆" : "◇"
+                kind: "flat"
+                selected: !!backend.reading.bookmarked
+                Accessible.name: backend.reading.bookmarked ? qsTr("Remove bookmark") : qsTr("Bookmark passage")
+                onClicked: backend.bookmark()
+            }
+            Pill { tone: reader.tone; text: "⛶"; kind: "flat"; Accessible.name: qsTr("Toggle fullscreen"); onClicked: reader.fullscreen() }
+        }
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        spacing: 0
+        Rectangle {
+            Layout.fillHeight: true
+            Layout.preferredWidth: 221
+            visible: reader.hasChapters && !reader.focused
+            color: reader.tone.low
+            ScrollView {
+                id: contents
+                anchors.fill: parent
+                anchors.margins: 9
+                clip: true
+                contentWidth: availableWidth
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ColumnLayout {
+                    width: contents.availableWidth
+                    spacing: 6
+                    Text { Layout.margins: 8; text: qsTr("Chapters"); color: reader.tone.muted; font.weight: Font.DemiBold }
+                    Repeater {
+                        model: backend.chapterList
+                        Pill {
+                            required property int index
+                            required property string modelData
+                            Layout.fillWidth: true
+                            tone: reader.tone
+                            text: (index + 1) + "  " + modelData
+                            kind: "flat"
+                            leftAligned: true
+                            selected: backend.reading.chapter === index
+                            onClicked: backend.jumpTo(index, 0)
+                        }
+                    }
+                    Text {
+                        Layout.margins: 8
+                        text: qsTr("%1% of book · %2% of chapter").arg(backend.reading.progress || 0).arg(backend.reading.chapterProgress || 0)
+                        color: reader.tone.muted
+                    }
+                    ProgressBar {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 8
+                        Layout.rightMargin: 8
+                        value: (backend.reading.progress || 0) / 100
+                        Accessible.name: qsTr("Book progress")
+                    }
+                    Text {
+                        Layout.margins: 8
+                        visible: (backend.reading.bookmarks || []).length > 0
+                        text: qsTr("Bookmarks")
+                        color: reader.tone.muted
+                        font.weight: Font.DemiBold
+                    }
+                    Repeater {
+                        model: backend.reading.bookmarks || []
+                        Pill {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            tone: reader.tone
+                            kind: "flat"
+                            leftAligned: true
+                            text: qsTr("Chapter %1, passage %2").arg(modelData.chapter + 1).arg(modelData.sentence + 1)
+                            onClicked: backend.jumpTo(modelData.chapter, modelData.sentence)
+                        }
+                    }
+                }
+            }
+        }
+
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Rectangle { anchors.fill: parent; color: backend.readerStyle.paper }
+            WebEngineView {
+                id: chapter
+                objectName: "chapterWebView"
+                property bool ready: false
+                readonly property string highlight: ["Playing", "Paused", "Buffering", "Generating"].includes(backend.audio.status)
+                    ? backend.settings.highlight : "off"
+                anchors.fill: parent
+                visible: !reader.listening
+                backgroundColor: backend.readerStyle.paper
+                profile: readerProfile
+                webChannel: channel
+                url: backend.chapterUrl
+                onUrlChanged: ready = false
+                onHighlightChanged: reader.place(false)
+                onContextMenuRequested: request => {
+                    if (!request.selectedText)
+                        request.accepted = true
+                }
+                onLoadingChanged: request => {
+                    if (request.status === WebEngineView.LoadFailedStatus)
+                        reader.place(false)
+                }
+            }
+            Pill {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: 12
+                visible: !reader.listening && !backend.reading.following && (backend.audio.playing || backend.audio.duration > 0)
+                tone: reader.tone
+                text: qsTr("Return to narration")
+                kind: "primary"
+                onClicked: { chapter.forceActiveFocus(); backend.followNarration() }
+            }
+            ColumnLayout {
+                visible: reader.listening
+                width: Math.min(parent.width - 38, 610)
+                anchors.centerIn: parent
+                spacing: 12
+                BookArt {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 188
+                    Layout.preferredHeight: 245
+                    tone: reader.tone
+                    book: backend.currentBook
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: backend.currentBook.title || ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    horizontalAlignment: Text.AlignHCenter
+                    font.family: "Georgia"
+                    font.pixelSize: 35
+                    color: backend.readerStyle.ink
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: backend.chapterList[backend.audio.chapter] || ""
+                    textFormat: Text.PlainText
+                    horizontalAlignment: Text.AlignHCenter
+                    color: backend.readerStyle.muted
+                }
+            }
+        }
+    }
+    Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: 104
+        color: reader.tone.low
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 13
+            anchors.rightMargin: 13
+            spacing: 8
+            ColumnLayout {
+                Layout.preferredWidth: 155
+                Layout.maximumWidth: 185
+                Layout.fillWidth: true
+                Text {
+                    Layout.fillWidth: true
+                    color: reader.tone.ink
+                    text: backend.chapterList[backend.audio.chapter] || ""
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.weight: Font.DemiBold
+                }
+                Text { color: reader.tone.muted; text: backend.audio.status; font.pixelSize: 12; Accessible.name: qsTr("Playback state: %1").arg(text) }
+                Text { color: reader.tone.muted; text: qsTr("Passage %1").arg((backend.audio.sentence || 0) + 1); font.pixelSize: 12 }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    spacing: 3
+                    Pill { tone: reader.tone; kind: "flat"; text: "|‹"; Accessible.name: qsTr("Previous sentence"); onClicked: backend.skipSentence(-1) }
+                    Pill { tone: reader.tone; kind: "flat"; text: "−10"; Accessible.name: qsTr("Rewind ten seconds"); onClicked: backend.skipSeconds(-10) }
+                    Pill {
+                        objectName: "playButton"
+                        tone: reader.tone
+                        kind: "primary"
+                        text: backend.audio.playing ? qsTr("Pause") : qsTr("Play")
+                        onClicked: {
+                            backend.togglePlayback()
+                            reader.place(false)
+                        }
+                    }
+                    Pill { tone: reader.tone; kind: "flat"; text: "+10"; Accessible.name: qsTr("Skip forward ten seconds"); onClicked: backend.skipSeconds(10) }
+                    Pill { tone: reader.tone; kind: "flat"; text: "›|"; Accessible.name: qsTr("Next sentence"); onClicked: backend.skipSentence(1) }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text { text: reader.time(backend.audio.position); color: reader.tone.muted; font.pixelSize: 12 }
+                    Slider {
+                        id: seek
+                        Layout.fillWidth: true
+                        from: 0
+                        to: Math.max(1, backend.audio.duration)
+                        value: backend.audio.position
+                        enabled: backend.audio.seekable
+                        Accessible.name: qsTr("Position within the current sentence")
+                        onMoved: backend.seek(Math.round(value))
+                    }
+                    Text { text: reader.time(backend.audio.duration); color: reader.tone.muted; font.pixelSize: 12 }
+                }
+            }
+            ComboBox {
+                id: voice
+                textRole: "name"
+                model: backend.voices
+                currentIndex: backend.voices.findIndex(voice => voice.id === backend.settings.voice)
+                Accessible.name: qsTr("Narrator")
+                onActivated: index => backend.setSetting("voice", backend.voices[index].id)
+            }
+            ComboBox {
+                model: ["0.75×", "1×", "1.25×", "1.5×", "2×"]
+                currentIndex: [0.75, 1, 1.25, 1.5, 2].indexOf(backend.settings.speed)
+                Accessible.name: qsTr("Playback speed")
+                onActivated: index => backend.setSetting("speed", [0.75, 1, 1.25, 1.5, 2][index])
+            }
+            Pill { tone: reader.tone; text: "⋯"; Accessible.name: qsTr("Playback options"); onClicked: options.open() }
+        }
+        Menu {
+            id: options
+            x: parent.width - width - 12
+            y: -height
+            MenuItem { text: qsTr("Voice Studio"); onTriggered: reader.openStudio() }
+            MenuItem { text: qsTr("Volume…"); onTriggered: volumePopup.open() }
+            MenuItem { text: qsTr("Sleep timer…"); onTriggered: sleepPopup.open() }
+            MenuSeparator {}
+            MenuItem { text: qsTr("Download this chapter"); onTriggered: backend.downloadAudio(false) }
+            MenuItem { text: qsTr("Download this book"); onTriggered: backend.downloadAudio(true) }
+            MenuItem { visible: backend.audio.downloadActive; text: qsTr("Cancel download"); onTriggered: backend.cancelDownload() }
+        }
+        Popup {
+            id: volumePopup
+            x: parent.width - width - 12
+            y: -height
+            padding: 12
+            contentItem: Slider {
+                from: 0; to: 100; stepSize: 1
+                value: backend.settings.volume
+                Accessible.name: qsTr("Volume")
+                onMoved: backend.setSetting("volume", Math.round(value))
+            }
+        }
+        Menu {
+            id: sleepPopup
+            x: parent.width - width - 12
+            y: -height
+            MenuItem { text: qsTr("Turn timer off"); onTriggered: backend.sleepTimer(0) }
+            MenuItem { text: qsTr("Pause in 15 minutes"); onTriggered: backend.sleepTimer(15) }
+            MenuItem { text: qsTr("Pause in 30 minutes"); onTriggered: backend.sleepTimer(30) }
+            MenuItem { text: qsTr("Pause in 60 minutes"); onTriggered: backend.sleepTimer(60) }
+        }
+    }
+    Rectangle {
+        Layout.fillWidth: true
+        visible: backend.audio.downloadTotal > 0
+        color: reader.tone.sage
+        implicitHeight: 28
+        Text {
+            anchors.centerIn: parent
+            color: reader.tone.sageText
+            text: backend.audio.downloadActive ? qsTr("Preparing offline audio · %1 of %2").arg(backend.audio.downloadDone).arg(backend.audio.downloadTotal)
+                : qsTr("Offline audio ready")
+        }
+    }
+}

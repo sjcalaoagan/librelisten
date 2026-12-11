@@ -1,0 +1,50 @@
+# LibreListen
+
+**Your books. Your voices. Your pace.**
+
+LibreListen is a local-first desktop app for reading EPUB, TXT, Markdown, and pasted text. Kokoro provides optional English narration on the CPU.
+
+## Run on Linux
+
+With Python 3.12 and [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, run:
+
+```sh
+uv run --locked --python 3.12 --extra narration librelisten
+```
+
+For reading without the narration dependencies, omit `--extra narration`. In **Voice Studio**, use **Download model** for the verified 115 MiB Kokoro INT8 bundle, or use **Use local model files** with a folder containing `kokoro-v1.0.int8.onnx` and `voices-v1.0.bin` from the [Kokoro ONNX v1.0 asset release](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0). Model installation is optional. Narration uses the installed files offline.
+
+- Choose **Paste text** from Home or Library, or press **Ctrl+Shift+V**. Add an optional title, paste the text, and select **Open in reader**. LibreListen saves the text on this device.
+- Choose **Settings → Appearance → Reading paper → Sepia** or open **Aa** in the reader. The preview and active reading page update immediately. The app theme and reader paper are independent.
+- Click a passage or use **Play** to start listening. Use the player menu for the sleep timer, volume, and offline audio downloads.
+
+LibreListen stores its database, model, and audio cache in the platform's application directories. Pass `--data-dir PATH` to use a separate local library and cache. The original source files stay in place.
+
+## Development status
+
+The native development build has the desktop foundation, local library, reader, and Kokoro CPU playback. Sentence highlighting is available. Custom speech endpoints, word-level timing, expanded EPUB fidelity, and distributable desktop installers remain scheduled in the [MVP roadmap](docs/roadmap.md).
+
+Run the parser and library checks with:
+
+```sh
+uv run --locked --python 3.12 python -m unittest discover -s tests -v
+```
+
+In a graphical session, run the native reader smoke test. Add the model directory to exercise real, muted Kokoro playback:
+
+```sh
+uv run --locked --python 3.12 --extra narration python tests/qt_smoke.py --model /path/to/kokoro-bundle
+```
+
+## Design and architecture
+
+| Deliverable | Open |
+| --- | --- |
+| Product requirements and first-launch flow | [Product requirements](docs/product-requirements.md) |
+| Technology evaluation and measured CPU feasibility | [Technical feasibility](docs/technical-feasibility.md) |
+| Document, playback, provider, and storage contracts | [Architecture](docs/architecture.md) |
+| Material 3 Expressive colors, typography, and components | [Design system](docs/design-system.md) |
+| Implementation and acceptance criteria | [MVP roadmap](docs/roadmap.md) |
+| Browser preview with light and dark desktop screens | [Interactive prototype](docs/mockups/index.html) · [Screen gallery](docs/mockups/README.md) |
+
+LibreListen is available under the GNU General Public License, version 3 or later. [License](LICENSE)

@@ -1,0 +1,176 @@
+"""Exercise the real Wayland shell and reader, optionally with real Kokoro audio."""
+
+import argparse
+from contextlib import ExitStack
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+
+from PySide6.QtCore import QEventLoop, QMetaObject, QObject, QTimer, QUrl, Slot
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlComponent
+from PySide6.QtTest import QTest
+
+from librelisten.controller import Controller
+from librelisten.main import configure_qt, create_window
+
+
+def until(predicate, label, timeout=8):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        wait = QEventLoop()
+        QTimer.singleShot(30, wait.quit)
+        wait.exec()
+    raise AssertionError(label() if callable(label) else label)
+
+
+class Result(QObject):
+    value = None
+
+    @Slot(str)
+    def receive(self, value):
+        self.value = json.loads(value)
+
+
+def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", type=Path)
+    parser.add_argument("--screenshots", type=Path)
+    args = parser.parse_args()
+    configure_qt()
+    app = QGuiApplication([])
+    with ExitStack() as cleanup:
+        home = Path(cleanup.enter_context(TemporaryDirectory(prefix="librelisten-smoke-")))
+        controller = Controller(home / "library.sqlite3", home, home / "cache", app)
+        cleanup.callback(controller.shutdown)
+        controller.setSetting("onboarded", True)
+        controller.setSetting("volume", 0)
+        engine = create_window(controller, home / "library.sqlite3")
+        assert engine.rootObjects(), "The normal QML entry point failed."
+        window = engine.rootObjects()[0]
+        cleanup.callback(window.close)
+        window.setProperty("minimumWidth", 1024)
+        window.setProperty("maximumWidth", 1024)
+        window.setProperty("minimumHeight", 768)
+        window.setProperty("maximumHeight", 768)
+        window.resize(1024, 768)
+        messages = []
+        controller.message.connect(messages.append)
+
+        def screenshot(name):
+            if args.screenshots:
+                args.screenshots.mkdir(exist_ok=True, parents=True)
+                QTest.qWait(200)
+                assert window.grabWindow().save(str(args.screenshots / f"{name}.png"))
+
+        def click(control):
+            assert QMetaObject.invokeMethod(control, "click"), control.objectName()
+
+        screenshot("home")
+        paste = window.findChild(QObject, "pasteDialog")
+        assert QMetaObject.invokeMethod(paste, "open")
+        text = window.findChild(QObject, "pasteText")
+        title = window.findChild(QObject, "pasteTitle")
+        title.setProperty("text", "Pasted chapter")
+        text.setProperty("text", "The shore is quiet. A pale lamp glows.\n\nThe sun rises over the harbor.")
+        click(window.findChild(QObject, "openPastedText"))
+        until(lambda: window.property("screen") == "Reader", "Paste action did not open the reader")
+        assert controller.books[0]["format"] == "Pasted text"
+        assert not paste.property("visible")
+        reader = until(lambda: window.findChild(QObject, "chapterWebView"), "Reader view missing")
+        until(lambda: reader.property("ready"), f"Reader WebChannel did not load: {messages}")
+
+        sink = Result()
+        component = QQmlComponent(engine)
+        component.setData(b"""import QtQuick
+QtObject {
+    required property var targetView
+    required property var sink
+    property string expression
+    function execute() {
+        targetView.runJavaScript(expression, value => sink.receive(value))
+    }
+}
+""", QUrl())
+        probe = component.createWithInitialProperties({"targetView": reader, "sink": sink})
+        assert probe is not None, component.errorString()
+
+        def dom(expression):
+            sink.value = None
+            probe.setProperty("expression", "JSON.stringify(" + expression + ")")
+            assert QMetaObject.invokeMethod(probe, "execute")
+            until(lambda: sink.value is not None, "Waiting for JavaScript result")
+            return sink.value
+
+        assert "The shore is quiet." in dom("document.body.innerText")
+        controller.setSetting("paper", "sepia")
+        assert until(lambda: dom("getComputedStyle(document.documentElement).backgroundColor") == "rgb(245, 235, 215)",
+                     "Changing the paper did not recolor the live DOM")
+        controller.setSetting("theme", "dark")
+        assert dom("getComputedStyle(document.documentElement).backgroundColor") == "rgb(245, 235, 215)"
+        controller.bookmark()
+        assert controller.reading["bookmarked"]
+        screenshot("reader-sepia")
+
+        if args.model:
+            controller.importModel(QUrl.fromLocalFile(str(args.model.resolve())))
+            until(lambda: controller.audio["available"], lambda: f"Kokoro import did not finish: {messages}, {controller.audio}, {controller.playback.pending}", timeout=14)
+            click(window.findChild(QObject, "playButton"))
+            until(lambda: controller.audio["status"] == "Playing", f"No playback: {messages}", timeout=23)
+            until(lambda: controller.audio["position"] > 0, "The media clock did not advance.")
+            source = controller.playback.player.source()
+            controller.setSetting("speed", 1.25)
+            assert controller.playback.player.source() == source
+            assert controller.playback.player.playbackRate() == 1.25
+            dom("(document.body.dispatchEvent(new WheelEvent('wheel', {bubbles: true})), true)")
+            until(lambda: not controller.reading["following"], "Manual scrolling did not suspend follow.")
+            controller.followNarration()
+            assert controller.reading["following"]
+            assert until(lambda: dom("document.querySelector('.spoken')?.dataset.s || ''") == "0", "The first passage was not highlighted.")
+            until(lambda: controller.reading["sentence"] == 1, f"Playback did not advance to sentence two: {messages}", timeout=18)
+            assert until(lambda: dom("document.querySelector('.spoken')?.dataset.s || ''") == "1", "The second passage was not highlighted.")
+            until(lambda: controller.audio["status"] == "Playing" and controller.playback.player.source() != source,
+                  "The second sentence never left Buffering.")
+            controller.togglePlayback()
+            assert controller.audio["status"] == "Paused"
+            assert not controller.audio["playing"]
+            screenshot("reader-narration")
+            assert controller.playback.cache.stats()[0] >= 2
+            controller.seek(250)
+            until(lambda: controller.playback.pending is None, "Prefetch did not settle.")
+            book_id = controller.currentBook["id"]
+            controller.removeModel()
+            assert not controller.audio["available"]
+            controller.openBook(book_id)
+            assert controller.playback.resume_ms == 250
+            click(window.findChild(QObject, "playButton"))
+            until(lambda: controller.audio["status"] == "Playing", "Cached playback did not work without the model.")
+            controller.togglePlayback()
+        window.setProperty("screen", "Voice Studio")
+        screenshot("voice-studio")
+        window.setProperty("screen", "Settings")
+        panel = until(lambda: window.findChild(QObject, "settingsPanel"), "Settings panel missing")
+        assert panel.property("width") >= 440, f"Settings editor is clipped: {panel.property('width')}"
+        def find_item(item, name):
+            if item.objectName() == name:
+                return item
+            for child in item.childItems():
+                found = find_item(child, name)
+                if found:
+                    return found
+            return None
+
+        category = until(lambda: find_item(window.contentItem(), "settingsCategory0"), "Appearance control missing")
+        selected_text_color = category.property("contentItem").property("color").name()
+        screenshot("settings")
+        assert selected_text_color == "#f2d5dc", f"Dark selected navigation foreground: {selected_text_color}"
+    print("Native paste, local storage, Qt WebChannel, live Sepia, and bookmarks passed."
+          + (" Real CPU narration, cache, and sentence advance passed." if args.model else ""))
+
+
+if __name__ == "__main__":
+    run()

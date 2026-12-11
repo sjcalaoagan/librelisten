@@ -1,0 +1,42 @@
+import QtQuick
+import QtQuick.Controls
+
+Button {
+    id: control
+    required property QtObject tone
+    property string kind: "tonal"
+    property bool selected: false
+    property bool leftAligned: false
+    property int motionDuration: backend.settings.motion ? 0 : 160
+    font.pixelSize: 14
+    font.weight: Font.DemiBold
+    leftPadding: leftAligned ? 17 : 15
+    rightPadding: 15
+    topPadding: 6
+    bottomPadding: 6
+    implicitHeight: Math.max(44, implicitContentHeight + topPadding + bottomPadding)
+    hoverEnabled: true
+    opacity: enabled ? 1 : 0.48
+    Accessible.name: text
+
+    contentItem: Text {
+        text: control.text
+        color: control.kind === "primary" ? control.tone.primaryText :
+               (control.selected ? control.tone.blushText : (control.kind === "text" ? control.tone.primary : control.tone.ink))
+        font: control.font
+        textFormat: Text.PlainText
+        horizontalAlignment: control.leftAligned ? Text.AlignLeft : Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideRight
+    }
+    background: Rectangle {
+        radius: height / 2
+        color: control.kind === "primary" ? control.tone.primary :
+                control.selected ? control.tone.blush :
+                (control.down || control.hovered ? control.tone.raised :
+                (control.kind === "tonal" ? control.tone.panel : "transparent"))
+        border.width: control.visualFocus ? 2 : (control.kind === "outline" ? 1 : 0)
+        border.color: control.visualFocus ? (control.kind === "primary" ? control.tone.primaryText : control.tone.focus) : control.tone.outline
+        Behavior on color { ColorAnimation { duration: control.motionDuration } }
+    }
+}
