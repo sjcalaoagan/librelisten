@@ -407,11 +407,23 @@ ColumnLayout {
             }
             ComboBox {
                 id: voice
+                visible: !backend.audio.remoteName
                 textRole: "name"
                 model: backend.voices
                 currentIndex: backend.voices.findIndex(voice => voice.id === backend.settings.voice)
                 Accessible.name: qsTr("Narrator")
                 onActivated: index => backend.setSetting("voice", backend.voices[index].id)
+            }
+            Pill {
+                Layout.maximumWidth: 155
+                visible: !!backend.audio.remoteName
+                tone: reader.tone
+                kind: "outline"
+                text: backend.audio.remoteVoice
+                Accessible.name: qsTr("Remote narrator %1").arg(text)
+                ToolTip.visible: hovered
+                ToolTip.text: backend.audio.remoteName
+                onClicked: reader.openStudio()
             }
             ComboBox {
                 model: ["0.75×", "1×", "1.25×", "1.5×", "2×"]
@@ -432,6 +444,11 @@ ColumnLayout {
             MenuItem { text: qsTr("Download this chapter"); onTriggered: backend.downloadAudio(false) }
             MenuItem { text: qsTr("Download this book"); onTriggered: backend.downloadAudio(true) }
             MenuItem { visible: backend.audio.downloadActive; text: qsTr("Cancel download"); onTriggered: backend.cancelDownload() }
+            MenuItem {
+                visible: backend.audio.remoteAllowed
+                text: qsTr("Revoke speech API access for this book")
+                onTriggered: backend.revokeRemoteSpeech()
+            }
         }
         Popup {
             id: volumePopup

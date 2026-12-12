@@ -14,6 +14,7 @@ from PySide6.QtTest import QTest
 
 from librelisten.controller import Controller
 from librelisten.main import configure_qt, create_window
+from librelisten.speech import SAMPLE
 
 
 def until(predicate, label, timeout=8):
@@ -40,6 +41,7 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path)
     parser.add_argument("--timed-model", type=Path)
+    parser.add_argument("--speech-api", action="store_true", help="Exercise a local compatible speech fixture.")
     parser.add_argument("--screenshots", type=Path)
     args = parser.parse_args()
     configure_qt()
@@ -303,6 +305,72 @@ QtObject {
 
         window.setProperty("screen", "Voice Studio")
         screenshot("voice-studio")
+        if args.speech_api:
+            from test_remote import profile_form, speech_fixture
+
+            origin, requests = cleanup.enter_context(speech_fixture())
+            base = origin + "/auth"
+            click(control("addSpeechProfile"))
+            control("speechProfileName").setProperty("text", "Fixture endpoint")
+            control("speechBaseUrl").setProperty("text", base)
+            control("speechModelId").setProperty("text", "fixture-model")
+            control("speechVoiceId").setProperty("text", "fixture-voice")
+            control("speechApiKey").setProperty("text", "fixture-key")
+            click(control("saveSpeechProfile"))
+            assert len(controller.speechProfiles) == 1 and not requests
+            assert "fixture-key" not in "".join(controller.library.connection.iterdump())
+            click(control("testSpeechProfile"))
+            until(lambda: controller.speechProfiles[0]["status"] == "verified", lambda: f"Test failed: {messages}")
+            assert controller.speechProfiles[0]["sampleRate"] == 24_000
+            click(control("previewSpeechProfile"))
+            until(lambda: not controller.playback.preview.source().isEmpty(), "Preview did not load sample audio.")
+            assert [payload["input"] for _, _, payload in requests] == [SAMPLE, SAMPLE]
+            until(lambda: not controller.audio["busy"], "Preview work did not finish.")
+            click(control("useSpeechProfile"))
+            endpoint = controller.speechProvider
+            assert endpoint
+            until(lambda: controller.hardware.get("logicalCpus", 0) > 0, "Hardware probe did not report the CPU.")
+            screenshot("speech-profile")
+
+            controller.pasteText("Consent fixture", "Only this approved passage may be sent.")
+            until(lambda: controller.currentBook.get("title") == "Consent fixture", "Consent fixture did not open.")
+            until(lambda: control("chapterWebView").property("ready"), "Consent fixture chapter did not load.")
+            consent_book = controller.currentBook["id"]
+            click(control("playButton"))
+            until(lambda: control("remoteSpeechPermission").property("visible"), "Missing book consent prompt.")
+            assert len(requests) == 2
+            click(control("denyRemoteSpeech"))
+            until(lambda: not control("remoteSpeechPermission").property("visible"), "Denial did not close the prompt.")
+            assert len(requests) == 2
+            click(control("playButton"))
+            screenshot("speech-permission")
+            click(control("allowRemoteSpeech"))
+            until(lambda: controller.playback.cache.stats()[0] >= 2, lambda: f"Approved audio did not cache: {messages}")
+            assert len(requests) == 3 and requests[-1][2]["input"] == "Only this approved passage may be sent."
+            controller.revokeRemoteSpeech()
+            assert not controller.audio["remoteAllowed"]
+            controller.openBook(controller.currentBook["id"])
+            until(lambda: control("chapterWebView").property("ready"), "Cached fixture chapter did not reload.")
+            click(control("playButton"))
+            until(lambda: controller.audio["status"] in {"Playing", "Paused"}, "Cached remote playback failed.")
+            assert len(requests) == 3
+
+            controller.pasteText("Other fixture", "This second book still needs individual permission.")
+            until(lambda: controller.currentBook.get("title") == "Other fixture", "Second fixture did not open.")
+            until(lambda: control("chapterWebView").property("ready"), "Second fixture chapter did not load.")
+            controller.playNarration()
+            assert len(requests) == 3
+            click(control("denyRemoteSpeech"))
+            previous = controller.speechProfiles[0]
+            assert controller.saveSpeechProfile(endpoint, profile_form(origin + "/v1"), "", False, False)
+            assert previous["has_key"] and not controller.speechProfiles[0]["has_key"]
+            assert not controller.audio["remoteAllowed"]
+            controller.deleteSpeechProfile(endpoint)
+            assert controller.speechProvider == "" and not controller.speechProfiles
+            assert controller.removeBook(consent_book)
+            until(lambda: not controller.playback.deleted_books, "Remote audio cleanup did not finish.")
+            assert controller.playback.cache.stats()[0] == 1, "Deleting the book left its remote audio in the cache."
+
         window.setProperty("screen", "Settings")
         panel = until(lambda: window.findChild(QObject, "settingsPanel"), "Settings panel missing")
         assert panel.property("width") >= 440, f"Settings editor is clipped: {panel.property('width')}"
@@ -312,7 +380,9 @@ QtObject {
         assert selected_text_color == "#f2d5dc", f"Dark selected navigation foreground: {selected_text_color}"
     print("Native paste, Find in Book, library deletion, collections, live Sepia, and bookmarks passed."
           + (" Real CPU narration, paused chapter seeking, cache relocation, and sentence advance passed." if args.model else "")
-          + (" Native word timing and sentence fallback passed." if args.timed_model else ""))
+          + (" Native word timing and sentence fallback passed." if args.timed_model else "")
+          + (" Speech profile editor, endpoint test, preview, consent, offline cache, and hardware detection passed."
+             if args.speech_api else ""))
 
 
 if __name__ == "__main__":

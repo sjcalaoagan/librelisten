@@ -227,7 +227,7 @@ class AudioCache:
             words = validate_cues(generated_words or (), duration)
             (work / "timing.json").write_text(json.dumps({
                 "start_ms": 0, "end_ms": duration, "precision": "native" if words else "sentence",
-                "words": [asdict(word) for word in words],
+                "words": [asdict(word) for word in words], "revision": segment.revision,
             }))
             if audio.parent.exists():
                 # Only the generation worker writes entries. The invalid entry above can be replaced.
@@ -258,6 +258,15 @@ class AudioCache:
                         remaining.remove(key)
                 if not remaining:
                     return
+
+    def remove_revision(self, revision: str):
+        for entry in self._entries():
+            try:
+                metadata = json.loads((entry / "timing.json").read_text())
+            except (FileNotFoundError, ValueError):
+                continue
+            if isinstance(metadata, dict) and metadata.get("revision") == revision:
+                shutil.rmtree(entry)
 
     def relocate(self, parent: Path) -> Path:
         """Publish a verified copy while the active cache is still intact."""

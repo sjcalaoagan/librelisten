@@ -1,15 +1,19 @@
 """Connect QML to the local library, reader state, and narration services."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
 import logging
 from pathlib import Path
 import sqlite3
+from uuid import uuid4
 
 from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 
 from .documents import find_passages, plain_book, read_book
+from .hardware import detect_hardware
 from .library import Library
 from .playback import Playback
+from .remote import CredentialStore, Endpoint, RemoteProvider, SpeechError
 from .speech import MODELS, Segment, VOICES
 
 
@@ -39,11 +43,23 @@ class Controller(QObject):
     importingChanged = Signal()
     message = Signal(str)
     imported = Signal(object, object)
+    providersChanged = Signal()
+    hardwareChanged = Signal()
+    hardwareDetected = Signal(object)
+    remoteConsentRequested = Signal("QVariantMap")
 
     def __init__(self, database: Path, data: Path, cache: Path, parent=None):
         super().__init__(parent)
         self.library = Library(database)
-        self.prefs = DEFAULTS | self.library.get_settings()
+        saved = self.library.get_settings()
+        self.prefs = DEFAULTS | {key: saved[key] for key in DEFAULTS.keys() & saved.keys()}
+        self.profiles = {item["id"]: Endpoint(**item) for item in saved.get("speechProfiles", [])}
+        self.active_profile = saved.get("speechProvider", "")
+        self.credentials = CredentialStore()
+        self.connection_status = {}
+        self.hardware_status = {}
+        self.hardware_pending = False
+        self.hardwareDetected.connect(self._hardware_detected)
         self.book = None
         self.chapters = []
         self.chapter_index = 0
@@ -63,9 +79,15 @@ class Controller(QObject):
         self.playback.selected.connect(self._on_audio_selection)
         self.playback.finished.connect(self._finished_book)
         self.playback.book_audio_removed.connect(self._complete_audio_deletion)
+        self.playback.remote_permission.connect(self._request_remote_consent)
+        self.playback.remote_tested.connect(self._connection_tested)
         self.playback.select_model(self.prefs["model"] if self.prefs["model"] in MODELS else "fast")
         for key in ("voice", "speed", "volume", "buffer", "cacheLimit"):
             self._apply_setting(key, self.prefs[key])
+        if self.active_profile in self.profiles:
+            self.playback.select_remote(self._remote_provider(self.active_profile))
+        else:
+            self.active_profile = ""
         for deletion in self.library.pending_audio_deletions():
             self.playback.forget_book(deletion["revision"], deletion["chapters"])
 
@@ -133,6 +155,20 @@ class Controller(QObject):
     def voices(self):
         return [{"id": key, "name": voice[0], "language": voice[1]} for key, voice in VOICES.items()]
 
+    @Property("QVariantList", notify=providersChanged)
+    def speechProfiles(self):
+        return [profile.public() | self.connection_status.get(profile.id, {"status": "", "sampleRate": 0}) | {
+            "needs_key": bool(profile.credential and not profile.vault and profile.credential not in self.credentials.session),
+        } for profile in self.profiles.values()]
+
+    @Property(str, notify=providersChanged)
+    def speechProvider(self):
+        return self.active_profile
+
+    @Property("QVariantMap", notify=hardwareChanged)
+    def hardware(self):
+        return self.hardware_status | {"pending": self.hardware_pending}
+
     @Property("QVariantMap", notify=audioChanged)
     def audio(self):
         media = self.playback
@@ -148,11 +184,14 @@ class Controller(QObject):
             "windowPosition": position, "windowDuration": duration, "fullChapter": full_chapter,
             "nativeWords": timing_words, "word": [active_word.start, active_word.end] if active_word else [],
             "wordSource": segment.text if timing_words and segment else "",
-            "modelSize": media.provider.bundle.size_mib, "busy": media.pending is not None,
+            "modelSize": media.local_provider.bundle.size_mib, "busy": media.pending is not None,
             "cachePath": str(media.cache.directory), "movingCache": media.moving_cache,
             "downloadSize": f"{media.download_bytes / (1024 ** 2):.1f} MiB",
-            "available": media.provider.available(), "installing": media.installing,
-            "modelPresent": media.provider.directory.exists(), "installValue": media.install_value,
+            "available": media.local_provider.available(), "installing": media.installing,
+            "modelPresent": media.local_provider.directory.exists(), "installValue": media.install_value,
+            "remoteName": media.remote.endpoint.name if media.remote else "",
+            "remoteVoice": media.remote.endpoint.voice if media.remote else "",
+            "remoteAllowed": bool(self.book and media.remote_allowed(self.book["revision"])),
             "downloadDone": media.download_done, "downloadTotal": media.download_total,
             "downloadActive": bool(media.offline), "sleep": media.sleep.isActive(),
         }
@@ -215,10 +254,142 @@ class Controller(QObject):
         if self.playback.select_model(kind):
             self.library.set_setting("model", kind)
             self.prefs["model"] = kind
-            if self.book and self.playback.segment:
+            if self.book and self.playback.segment and not self.playback.remote:
                 segment = self.playback.segment
                 self.library.audio_progress(self.book["id"], segment.chapter, segment.sentence, 0)
             self.prefsChanged.emit()
+
+    def _remote_provider(self, identity):
+        return RemoteProvider(self.profiles[identity], self.credentials)
+
+    def _save_profiles(self, profiles, active):
+        # Save both records together to keep selection consistent across a restart.
+        self.library.set_settings({"speechProfiles": [asdict(profile) for profile in profiles.values()],
+                                   "speechProvider": active})
+        self.profiles = profiles
+        self.active_profile = active
+
+    @Slot(str, "QVariantMap", str, bool, bool, result=bool)
+    def saveSpeechProfile(self, identity, values, secret, use_vault, clear_key):
+        if self.playback.pending is not None or (identity and identity not in self.profiles):
+            return False
+        previous = self.profiles.get(identity)
+        secret = secret.strip()
+        created = ""
+        try:
+            profile = Endpoint.from_form(identity or uuid4().hex, values)
+            preserve_key = previous and previous.base == profile.base and not clear_key and not secret
+            if secret and (len(secret) > 4096 or any(not 32 < ord(char) < 127 for char in secret)):
+                raise SpeechError("Use an API key containing only printable ASCII characters without spaces.")
+            profile.check_transport(bool(secret or (preserve_key and previous.credential)))
+            if preserve_key:
+                profile = replace(profile, credential=previous.credential, vault=previous.vault)
+            elif secret:
+                created = uuid4().hex
+                stored = self.credentials.remember(created, secret, use_vault)
+                profile = replace(profile, credential=created, vault=stored)
+            self._save_profiles(self.profiles | {profile.id: profile}, self.active_profile)
+        except (SpeechError, sqlite3.Error) as exc:
+            if created:
+                self.credentials.forget(profile)
+            self.message.emit(str(exc) if isinstance(exc, SpeechError) else "Could not save the speech profile.")
+            return False
+        if previous:
+            if previous.credential != profile.credential:
+                self.credentials.forget(previous)
+            if previous != profile:
+                self.playback.revoke_remote(previous.identity)
+                self.connection_status.pop(profile.id, None)
+        if self.active_profile == profile.id and previous != profile:
+            self._activate_speech_provider(profile.id, reset_offset=previous.identity != profile.identity)
+        self.providersChanged.emit()
+        if secret and use_vault and not profile.vault:
+            self.message.emit("The system vault is unavailable. The API key will last for this session.")
+        return True
+
+    def _activate_speech_provider(self, identity, reset_offset=True):
+        segment = self.playback.segment
+        offset = self.playback.offset
+        if self.book and segment:
+            self.library.audio_progress(self.book["id"], segment.chapter, segment.sentence, 0 if reset_offset else offset)
+        self.playback.select_remote(self._remote_provider(identity) if identity else None)
+        if not reset_offset:
+            self.playback.resume_ms = offset
+
+    @Slot(str)
+    def selectSpeechProvider(self, identity):
+        if self.playback.pending is not None or identity == self.active_profile or (identity and identity not in self.profiles):
+            return
+        self._save_profiles(self.profiles, identity)
+        self._activate_speech_provider(identity)
+        self.providersChanged.emit()
+
+    @Slot(str)
+    def deleteSpeechProfile(self, identity):
+        profile = self.profiles.get(identity)
+        if not profile or self.playback.pending is not None:
+            return
+        remaining = {key: value for key, value in self.profiles.items() if key != identity}
+        was_active = self.active_profile == identity
+        self._save_profiles(remaining, "" if was_active else self.active_profile)
+        self.playback.revoke_remote(profile.identity)
+        self.credentials.forget(profile)
+        self.connection_status.pop(identity, None)
+        if was_active:
+            self._activate_speech_provider("")
+        self.providersChanged.emit()
+
+    @Slot(str, bool)
+    def testSpeechProfile(self, identity, preview):
+        if identity in self.profiles and self.playback.pending is None:
+            self.playback.probe_remote(self._remote_provider(identity), preview)
+
+    def _connection_tested(self, identity, error, sample_rate):
+        if identity in self.profiles:
+            self.connection_status[identity] = {"status": error or "verified", "sampleRate": sample_rate}
+            self.providersChanged.emit()
+
+    def _request_remote_consent(self, action):
+        if self.book and self.playback.remote:
+            profile = self.playback.remote.endpoint
+            self.remoteConsentRequested.emit({"revision": self.book["revision"], "identity": profile.identity,
+                                              "title": self.book["title"], "name": profile.name,
+                                              "base": profile.base, "action": action})
+
+    @Slot("QVariantMap")
+    def allowRemoteSpeech(self, request):
+        profile = self.playback.remote
+        if (not self.book or not profile or self.book["revision"] != request.get("revision")
+                or profile.identity != request.get("identity")):
+            return
+        action = request.get("action")
+        if action not in {"play", "chapter", "book"}:
+            return
+        self.playback.grant_remote(self.book["revision"])
+        if action == "play":
+            self.playNarration()
+        else:
+            self.downloadAudio(action == "book")
+
+    @Slot()
+    def revokeRemoteSpeech(self):
+        if self.book and self.playback.remote:
+            self.playback.revoke_remote(self.playback.remote.identity, self.book["revision"])
+
+    @Slot()
+    def detectHardware(self):
+        if self.hardware_pending:
+            return
+        self.hardware_pending = True
+        self.hardwareChanged.emit()
+        future = self.import_worker.submit(detect_hardware)
+        future.add_done_callback(lambda result: self.hardwareDetected.emit(result.result() if not result.exception() else {}))
+
+    @Slot(object)
+    def _hardware_detected(self, result):
+        self.hardware_status = result
+        self.hardware_pending = False
+        self.hardwareChanged.emit()
 
     @Slot(str, str)
     def pasteText(self, title: str, text: str):

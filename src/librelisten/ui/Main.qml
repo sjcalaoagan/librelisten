@@ -407,6 +407,47 @@ ApplicationWindow {
         }
     }
     Dialog {
+        id: remotePermission
+        objectName: "remoteSpeechPermission"
+        title: qsTr("Allow this book to use a speech API?")
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(window.width - 48, 500)
+        property var request: ({})
+        ColumnLayout {
+            width: remotePermission.availableWidth
+            spacing: 10
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("LibreListen will send passages from “%1” to %2 as it generates audio. Access lasts for this session and can be revoked from the player menu.")
+                    .arg(remotePermission.request.title ?? "").arg(remotePermission.request.name ?? "")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: theme.ink
+            }
+            Text {
+                Layout.fillWidth: true
+                text: remotePermission.request.base ?? ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: theme.muted
+            }
+        }
+        footer: DialogButtonBox {
+            Button {
+                objectName: "denyRemoteSpeech"
+                text: qsTr("Cancel")
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+            Button {
+                objectName: "allowRemoteSpeech"
+                text: qsTr("Allow for this session")
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+        }
+        onAccepted: backend.allowRemoteSpeech(request)
+    }
+    Dialog {
         id: installPrompt
         title: qsTr("Download Kokoro?")
         modal: true
@@ -550,6 +591,12 @@ ApplicationWindow {
     }
     Connections {
         target: backend
+        function onRemoteConsentRequested(request) {
+            if (window.screen === "Reader") {
+                remotePermission.request = request
+                remotePermission.open()
+            }
+        }
         function onPageRequested(destination) {
             window.goto(destination)
             if (destination === "Reader" && paste.visible) {

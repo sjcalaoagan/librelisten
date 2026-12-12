@@ -1,9 +1,9 @@
 # MVP roadmap and acceptance criteria
 
-**Design approved.** The native 0.1.0 development build implements the library, local narration, and Phase 4 synchronization. The table below retains the release acceptance gates.
+**Design approved.** The native 0.1.0 development build includes the library, local narration, synchronization, and Voice Studio with custom speech profiles. The table below retains the release acceptance gates.
 
-- **Available** — Paste text, EPUB/TXT/Markdown import, library search and sorting, collections, editable metadata, book deletion, Find in Book, reading modes, bookmarks, and independent paper and application themes. Local narration includes verified model installation, offline preparation, cache relocation, cached-region seeking, manual follow controls, optional native word timing, and Linux MPRIS.
-- **Still open** — Broader EPUB compatibility, sustained narration and audio-gap measurements, wider word-timing and accessibility checks, a separate forced-alignment backend, remote endpoints, release packaging, and independent Windows/X11 validation.
+- **Available** — Paste text, EPUB/TXT/Markdown import, library search and sorting, collections, editable metadata, book deletion, Find in Book, reading modes, bookmarks, and independent paper and application themes. Narration includes verified local model installation, offline preparation, cache relocation, cached-region seeking, manual following, optional native Kokoro word timing, Linux MPRIS, and custom speech profiles with sample previews and per-book consent.
+- **Still open** — Broader EPUB compatibility, sustained narration and audio-gap measurements, wider word-timing and accessibility checks, a separate forced-alignment backend, GPU synthesis qualification, release packaging, and independent Windows/X11 validation.
 
 | Phase | Deliverables | Exit condition |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | 2 · Reader and library | Import EPUB, TXT, and Markdown, and accept pasted plain text. Add managed storage and SQLite migrations, cover grid/list, search/sort/filter, collections, book details, chapters, find-in-book, bookmarks, modes, appearance, and position restore. Confirm deletion from the grid or list. | All document, library, accessibility, and reading tests pass while offline. |
 | 3 · Local narration | Add the provider contract, Kokoro CPU profile, model install/preview, media state machine, cache, background buffer, and sentence sync. Start with the faster Kokoro INT8 asset and one sentence per segment. Handle stalls and cache pinning. | Cold start, throughput, offline playback, cache, and sentence timing meet the initial targets. |
 | 4 · Synchronization | Add manual-scroll suspend/return, precise known-region seeking, click-to-read, keyboard controls, native Kokoro word mapping with sentence fallback, and Linux MPRIS. | Sentence alignment survives rate changes and seeks. Word controls require validated timings. Keyboard reader flow passes. |
-| 5 · Voice Studio | Connect and test custom speech APIs. Add credential vault and consent. Surface device and voice capabilities, and local/remote errors. Trial experimental GPU separately. | A self-hosted fixture and a hosted-compatible fixture pass the same consent, timeout, and response tests. CPU synthesis remains available. |
+| 5 · Voice Studio | Configure OpenAI-compatible speech profiles. Verify model, voice, and format with a fixed sample and offer an audio preview. Add desktop key storage, per-book consent, and hardware detection. | HTTP and bearer-authenticated TLS fixtures verify connectivity, failure handling, and audio. Book text requires permission. CPU synthesis remains available. |
 | 6 · Polish and distribution | Test Linux Wayland and X11 plus Windows. Package without developer tools. Refine first launch, accessibility, diagnostics, and installation docs. | The release candidate passes the Linux gates. Windows support remains beta until a clean Windows run passes. |
 
 ## Development verification
@@ -22,6 +22,8 @@ The Phase 2 Wayland checks verified Ctrl+F across chapters, empty collection cre
 The native smoke test ran on CachyOS/Niri at 1024×768 logical with both Kokoro CPU models. It covered pause during generation, rate changes without regeneration, exact paused seeks across sentences, manual follow and return, reader keyboard controls, pin-preserving cache relocation, and cached playback after model removal. The Timed model highlighted the expected word in the chapter DOM and fell back to sentence highlighting on a passage with uncertain alignment. The Linux MPRIS controls were exercised with a D-Bus fixture for play, pause, stop, seek, track changes, and rate. The integration checks complement the longer release tests below.
 
 A muted Qt probe of 30 adjacent cached segments measured 5.8 ms median and 6.5 ms p95 from selection of the next passage to `PlayingState`. The audible output gap and sustained narration runs remain release checks.
+
+Phase 5 was exercised with a loopback HTTP server, a hosted-compatible HTTPS fixture with bearer authentication, and both Kokoro CPU models in the native Wayland app. The endpoint checks cover accepted and rejected credentials, WAV and PCM, timeouts, redirects, and malformed audio. The native flow covers profile setup, sample-only tests and previews, denying and granting per-book consent, revocation, cached playback, and hardware reporting.
 
 ## Acceptance checklist
 

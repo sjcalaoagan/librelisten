@@ -2,15 +2,19 @@
 
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import logging
 from os import utime
 from pathlib import Path
 import shutil
+from tempfile import TemporaryDirectory
 from threading import Event
+import wave
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 
+from .remote import RemoteProvider
 from .speech import AudioCache, CachedAudio, KokoroCPU, MODELS, SAMPLE, Segment, install_model
 
 
@@ -26,13 +30,18 @@ class Playback(QObject):
     install_progress = Signal(int)
     book_audio_removed = Signal(str)
     cache_copied = Signal(object)
+    remote_permission = Signal(str)
+    remote_tested = Signal(str, str, int)
 
     def __init__(self, model: Path, cache: Path, parent: QObject | None = None):
         super().__init__(parent)
         self.model_root = model.parent
         self.default_model_dir = model
         self.model_kind = "fast"
-        self.provider = KokoroCPU(model)
+        self.local_provider = KokoroCPU(model)
+        self.remote: RemoteProvider | None = None
+        self.grants: dict[tuple[str, str], Event] = {}
+        self.cancel_remote = Event()
         self.cache = AudioCache(cache)
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="narration")
         self.work_done.connect(self._complete)
@@ -51,7 +60,7 @@ class Playback(QObject):
         self.preview.setAudioOutput(self.preview_output)
         self.preview.mediaStatusChanged.connect(lambda _: self.changed.emit())
 
-        self.voice = "af_heart"
+        self.local_voice = "af_heart"
         self.buffer_seconds = 45
         self.limit = 2 * 1024 ** 3
         self.segments: list[Segment] = []
@@ -83,6 +92,41 @@ class Playback(QObject):
     def segment(self) -> Segment | None:
         return self.segments[self.index] if 0 <= self.index < len(self.segments) else None
 
+    @property
+    def provider(self):
+        return self.remote or self.local_provider
+
+    @property
+    def voice(self):
+        return self.remote.endpoint.voice if self.remote else self.local_voice
+
+    def select_remote(self, provider: RemoteProvider | None):
+        self.stop()
+        self.cancel_download()
+        self.remote = provider
+        self.refresh_timeline()
+        self.changed.emit()
+
+    def grant_remote(self, revision: str):
+        key = (self.remote.identity, revision)
+        self.grants.setdefault(key, Event()).set()
+        self.changed.emit()
+
+    def revoke_remote(self, identity: str, revision: str | None = None):
+        for key in list(self.grants):
+            if key[0] == identity and (revision is None or key[1] == revision):
+                self.grants.pop(key).clear()
+        if self.remote and identity == self.remote.identity and (
+            revision is None or (self.segment and self.segment.revision == revision)
+        ):
+            self.cancel_remote.set()
+            self.cancel_download()
+            self.pause()
+
+    def remote_allowed(self, revision: str):
+        grant = self.grants.get((self.remote.identity, revision)) if self.remote else None
+        return grant is not None and grant.is_set()
+
     def configure(self, segments: list[Segment], chapter: int, sentence: int, offset_ms: int = 0):
         self.stop()
         self.offline.clear()
@@ -104,11 +148,14 @@ class Playback(QObject):
         self.changed.emit()
 
     def set_voice(self, voice: str):
-        if voice == self.voice:
+        if voice == self.local_voice:
+            return
+        if self.remote:
+            self.local_voice = voice
             return
         was_playing = self.intent
         self.stop()
-        self.voice = voice
+        self.local_voice = voice
         self.offline.clear()
         self.download_done = self.download_total = self.download_bytes = 0
         if was_playing:
@@ -121,16 +168,18 @@ class Playback(QObject):
         if self.pending is not None:
             self.error.emit("Pause and wait for the current audio task before switching models.")
             return False
-        was_playing = self.intent
-        self.stop()
-        self.provider.close()
+        was_playing = self.intent and self.remote is None
+        if not self.remote:
+            self.stop()
+        self.local_provider.close()
         self.model_kind = kind
         bundle = MODELS[kind]
         folder = self.default_model_dir if kind == "fast" else self.model_root / bundle.folder
-        self.provider = KokoroCPU(folder, bundle)
-        self.cancel_download()
+        self.local_provider = KokoroCPU(folder, bundle)
+        if not self.remote:
+            self.cancel_download()
         self.refresh_timeline()
-        if was_playing and self.provider.available():
+        if was_playing and self.local_provider.available():
             self.play()
         self.changed.emit()
         return True
@@ -196,7 +245,9 @@ class Playback(QObject):
                 self._jump_to(index, target - start)
                 break
 
-    def stop(self):
+    def stop(self, cancel_remote=True):
+        if cancel_remote:
+            self.cancel_remote.set()
         self.intent = False
         self.epoch += 1
         self.resume_ms = 0
@@ -248,6 +299,10 @@ class Playback(QObject):
         cached = self.cache.read(self._key(segment))
         if cached:
             self._load(segment, cached)
+        elif self.remote and not self.remote_allowed(segment.revision):
+            self.intent = False
+            self.status = "Paused"
+            self.remote_permission.emit("play")
         elif not self.provider.available():
             self.intent = False
             self.status = "Error"
@@ -327,7 +382,9 @@ class Playback(QObject):
             self.seek(offset)
             return
         was_playing = self.intent
-        self.stop()
+        keep_request = (self.remote and self.pending and self.pending[0] in {"foreground", "prefetch"}
+                        and self.pending[-1] == self._key(self.segments[destination]))
+        self.stop(cancel_remote=not keep_request)
         self.index = destination
         self.resume_ms = offset
         self.intent = was_playing
@@ -400,6 +457,10 @@ class Playback(QObject):
         voice = self.voice
         cache, provider = self.cache, self.provider
         key = self._key(segment)
+        if self.remote:
+            grant = self.grants[(self.remote.identity, segment.revision)]
+            cancelled = self.cancel_remote = Event()
+            provider = replace(self.remote, permitted=lambda: grant.is_set() and not cancelled.is_set())
         self._submit((kind, self.epoch, key), lambda: cache.render(provider, segment, voice))
 
     def _schedule_next(self):
@@ -414,7 +475,7 @@ class Playback(QObject):
             if current_key != self.loading_key:
                 self._play_selected(self.status == "Buffering")
                 return
-            if self.provider.available():
+            if self.provider.available() and (not self.remote or self.remote_allowed(self.segment.revision)):
                 remaining = max(0, self.player.duration() - self.player.position())
                 for segment in self.segments[self.index + 1:self.index + 49]:
                     if remaining >= self.buffer_seconds * 1000:
@@ -438,7 +499,9 @@ class Playback(QObject):
                 self.download_done += 1
                 self.download_bytes += cached.path.stat().st_size
                 continue
-            if self.provider.available():
+            if self.remote and not self.remote_allowed(segment.revision):
+                self.cancel_download()
+            elif self.provider.available():
                 self._generate(segment, "offline")
             else:
                 self.error.emit("Install Kokoro to finish this download.")
@@ -486,11 +549,25 @@ class Playback(QObject):
                 self.preview.play()
             elif error is not None:
                 self.error.emit("Kokoro could not generate a preview. Check the model files and narration dependencies.")
+        elif kind in {"remote-test", "remote-preview"}:
+            if error is None:
+                if kind == "remote-test":
+                    self.remote_tested.emit(key, "", result)
+                elif not self.intent:
+                    self.preview.setSource(QUrl.fromLocalFile(str(result.path)))
+                    self.preview.play()
+            elif not isinstance(error, InterruptedError):
+                detail = str(error) if isinstance(error, ValueError) else "Could not prepare endpoint audio."
+                if kind == "remote-test":
+                    self.remote_tested.emit(key, detail, 0)
+                self.error.emit(detail)
         elif kind == "offline":
             if error is not None:
-                self.error.emit("Could not prepare offline audio. Check the model and cache space.")
+                if not isinstance(error, InterruptedError):
+                    self.error.emit(str(error) if isinstance(error, ValueError)
+                                    else "Could not prepare offline audio. Check the model and cache space.")
                 self.cancel_download()
-        elif error is not None and epoch == self.epoch:
+        elif error is not None and epoch == self.epoch and not isinstance(error, InterruptedError):
             if kind == "foreground" or (self.segment is not None and key == self._key(self.segment)):
                 LOG.warning("Narration failed (%s)", type(error).__name__)
                 self.intent = False
@@ -505,17 +582,41 @@ class Playback(QObject):
         self.changed.emit()
 
     def preview_voice(self, voice: str):
-        if not self.provider.available():
+        if not self.local_provider.available():
             self.error.emit("Install Kokoro before previewing a voice.")
         elif self.pending is not None:
             self.error.emit("Wait for the current audio or model task to finish.")
         else:
             self.pause()
             self.preview.stop()
-            provider, cache = self.provider, self.cache
+            provider, cache = self.local_provider, self.cache
             segment = Segment("voice-preview", 0, 0, SAMPLE)
             self._submit(("preview", self.epoch, ""), lambda: cache.render(provider, segment, voice))
             self.changed.emit()
+
+    def probe_remote(self, provider: RemoteProvider, preview: bool):
+        if self.pending is not None:
+            self.error.emit("Wait for the current audio or model task to finish.")
+            return
+        self.pause()
+        self.preview.stop()
+        cancelled = self.cancel_remote = Event()
+        provider = replace(provider, permitted=lambda: not cancelled.is_set())
+        voice = provider.endpoint.voice
+        segment = Segment("voice-preview", 0, 0, SAMPLE)
+        cache = self.cache
+
+        def probe():
+            if preview:
+                return cache.render(provider, segment, voice)
+            with TemporaryDirectory() as directory:
+                sample = Path(directory) / "test.wav"
+                provider.render(SAMPLE, voice, sample)
+                with wave.open(str(sample), "rb") as audio:
+                    return audio.getframerate()
+
+        self._submit(("remote-preview" if preview else "remote-test", self.epoch, provider.endpoint.id), probe)
+        self.changed.emit()
 
     def install(self, source: Path | None = None):
         if self.pending is not None:
@@ -524,7 +625,7 @@ class Playback(QObject):
         self.installing = True
         self.install_value = 0
         self.cancel_install.clear()
-        path, bundle = self.provider.directory, self.provider.bundle
+        path, bundle = self.local_provider.directory, self.local_provider.bundle
         self._submit(("install", self.epoch, ""), lambda: install_model(
             path, source, self.cancel_install.is_set, self.install_progress.emit, bundle,
         ))
@@ -534,19 +635,28 @@ class Playback(QObject):
         if self.pending is not None:
             self.error.emit("Wait for the current audio or model task to finish.")
             return
-        self.pause()
-        self.provider.close()
-        if self.provider.directory.exists():
-            shutil.rmtree(self.provider.directory)
+        if not self.remote:
+            self.pause()
+        self.local_provider.close()
+        if self.local_provider.directory.exists():
+            shutil.rmtree(self.local_provider.directory)
         self.changed.emit()
 
     def download(self, chapter: int | None = None):
-        self.offline = deque(item for item in self.segments if chapter is None or item.chapter == chapter)
+        entries = [item for item in self.segments if chapter is None or item.chapter == chapter]
+        if self.remote and entries and not self.remote_allowed(entries[0].revision) and any(
+            self.cache.read(self._key(item)) is None for item in entries
+        ):
+            self.remote_permission.emit("book" if chapter is None else "chapter")
+            return
+        self.offline = deque(entries)
         self.download_total = len(self.offline)
         self.download_done = self.download_bytes = 0
         self._schedule_next()
 
     def cancel_download(self):
+        if self.remote and self.pending and self.pending[0] == "offline":
+            self.cancel_remote.set()
         self.offline.clear()
         self.download_total = self.download_done = 0
         self.changed.emit()
@@ -569,6 +679,7 @@ class Playback(QObject):
         self._submit(("retire", self.epoch, ""), previous.retire)
 
     def _delete_audio(self, revision: str, chapters: str):
+        self.cache.remove_revision(revision)
         for model in MODELS.values():
             self.cache.remove_book(revision, chapters, model.identity)
 
@@ -602,4 +713,4 @@ class Playback(QObject):
                 LOG.warning("Book audio cleanup could not finish during shutdown")
             else:
                 self.book_audio_removed.emit(revision)
-        self.provider.close()
+        self.local_provider.close()

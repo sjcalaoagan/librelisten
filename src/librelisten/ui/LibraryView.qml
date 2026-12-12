@@ -174,8 +174,10 @@ ScrollView {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: backend.audio.available ?
-                            backend.voices.find(voice => voice.id === backend.settings.voice).name : qsTr("Kokoro")
+                        text: backend.audio.remoteName || (backend.audio.available ?
+                            backend.voices.find(voice => voice.id === backend.settings.voice).name : qsTr("Kokoro"))
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
                         font.pixelSize: 30
                         font.weight: Font.DemiBold
                         color: view.tone.sageText
@@ -183,7 +185,8 @@ ScrollView {
                     Text {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
-                        text: backend.audio.available ? qsTr("On-device narration") : qsTr("Add a local voice for offline listening.")
+                        text: backend.audio.remoteName ? qsTr("Speech API narration") :
+                            backend.audio.available ? qsTr("On-device narration") : qsTr("Add a local voice for offline listening.")
                         color: view.tone.sageText
                     }
                     Pill { tone: view.tone; text: qsTr("Voice Studio"); kind: "outline"; onClicked: view.openStudio() }

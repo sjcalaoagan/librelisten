@@ -182,8 +182,11 @@ class Library:
         return {row["name"]: json.loads(row["value"]) for row in self.connection.execute("SELECT * FROM preferences")}
 
     def set_setting(self, name: str, value):
+        self.set_settings({name: value})
+
+    def set_settings(self, values: dict):
         with self.connection:
-            self.connection.execute(
+            self.connection.executemany(
                 "INSERT INTO preferences VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
-                (name, json.dumps(value)),
+                [(name, json.dumps(value)) for name, value in values.items()],
             )
