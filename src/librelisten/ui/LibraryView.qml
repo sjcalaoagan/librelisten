@@ -143,12 +143,31 @@ ScrollView {
                             value: view.recent.length ? view.recent[0].progress / 100 : 0
                             Accessible.name: qsTr("Book progress")
                         }
-                        Pill {
-                            tone: view.tone
-                            text: view.recent.length ? qsTr("Resume reading") : qsTr("Paste text")
-                            kind: "primary"
-                            enabled: !backend.importingDocument
-                            onClicked: view.recent.length ? backend.openBook(view.recent[0].id) : view.askPaste()
+                        RowLayout {
+                            spacing: 8
+                            Pill {
+                                objectName: "homePrimaryAction"
+                                tone: view.tone
+                                text: view.recent.length ? qsTr("Resume reading") :
+                                    backend.importingDocument ? qsTr("Importing…") : qsTr("Import EPUB")
+                                kind: "primary"
+                                enabled: !backend.importingDocument
+                                onClicked: {
+                                    if (view.recent.length)
+                                        backend.openBook(view.recent[0].id)
+                                    else
+                                        view.askImport()
+                                }
+                            }
+                            Pill {
+                                objectName: "homePasteText"
+                                visible: !view.recent.length
+                                tone: view.tone
+                                text: qsTr("Paste text")
+                                kind: "outline"
+                                enabled: !backend.importingDocument
+                                onClicked: view.askPaste()
+                            }
                         }
                     }
                 }

@@ -38,6 +38,7 @@ mkdir -- "$work/payload"
 cp -a -- "$bundle/payload/." "$work/payload/"
 printf '%s\n' "$bin" "$desktop" > "$work/payload/.librelisten-install"
 qt_exec=$(printf '%s' "$root/librelisten" | sed 's/[%]/%%/g; s/[\\"$`]/\\\\&/g')
+desktop_icon=$(printf '%s' "$root/app/librelisten/ui/logo.png" | sed 's/\\/\\\\/g')
 cat > "$work/desktop" <<EOF
 [Desktop Entry]
 Version=1.0
@@ -45,7 +46,7 @@ Type=Application
 Name=LibreListen
 Comment=Read and listen to books
 Exec="$qt_exec"
-Icon=accessories-text-editor
+Icon=$desktop_icon
 Categories=Office;Literature;
 Terminal=false
 $entry

@@ -5,6 +5,7 @@ OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\LibreListen"
 SetCompressor zlib
 ManifestDPIAware true
+Icon "${PAYLOAD}/librelisten.ico"
 
 !include "x64.nsh"
 !include "LogicLib.nsh"
@@ -52,8 +53,9 @@ Section "LibreListen"
     IfErrors rollback
     WriteUninstaller "$INSTDIR\Uninstall LibreListen.exe"
     IfErrors registration_failed
-    CreateShortCut "$SMPROGRAMS\LibreListen.lnk" "$INSTDIR\payload\python\pythonw.exe" '-I "$INSTDIR\payload\launch.py"'
+    CreateShortCut "$SMPROGRAMS\LibreListen.lnk" "$INSTDIR\payload\python\pythonw.exe" '-I "$INSTDIR\payload\launch.py"' "$INSTDIR\payload\librelisten.ico"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "LibreListen"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\payload\librelisten.ico"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "LibreListen"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"

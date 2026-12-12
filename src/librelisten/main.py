@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QCoreApplication, QLockFile, QObject, QStandardPaths, QTimer, Qt, QUrl
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtWebEngineCore import QWebEngineUrlScheme
 from PySide6.QtWebEngineQuick import QQuickWebEngineProfile, QtWebEngineQuick
@@ -20,6 +20,9 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .controller import Controller
 from .reader_view import CoverProvider, ReaderGuard, ReaderResources
+
+
+UI_DIR = Path(__file__).with_name("ui")
 
 
 def configure_qt():
@@ -43,7 +46,7 @@ def create_window(controller: Controller, database: Path) -> QQmlApplicationEngi
     engine.addImageProvider("covers", CoverProvider(database))
     engine.rootContext().setContextProperty("backend", controller)
     engine.rootContext().setContextProperty("readerProfile", profile)
-    engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("ui") / "Main.qml")))
+    engine.load(QUrl.fromLocalFile(str(UI_DIR / "Main.qml")))
     return engine
 
 
@@ -144,6 +147,8 @@ def main():
     app = QApplication([])
     app.setApplicationName("LibreListen")
     app.setOrganizationName("LibreListen")
+    app.setDesktopFileName("io.github.librelisten.LibreListen")
+    app.setWindowIcon(QIcon(str(UI_DIR / "logo.png")))
     font = QFont("Roboto")
     font.setPixelSize(15)
     font.setFamilies(["Roboto", "Adwaita Sans", "Segoe UI", "sans-serif"])
