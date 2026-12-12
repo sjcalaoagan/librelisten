@@ -3,6 +3,7 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from errno import EACCES, ENOSPC, EPERM, EROFS
 import logging
 from os import utime
 from pathlib import Path
@@ -10,6 +11,7 @@ import shutil
 from tempfile import TemporaryDirectory
 from threading import Event
 import wave
+from urllib.error import HTTPError, URLError
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -542,7 +544,19 @@ class Playback(QObject):
             self.installing = False
             if error is not None and not isinstance(error, InterruptedError):
                 LOG.warning("Model installation failed (%s)", type(error).__name__)
-                self.error.emit(str(error) if isinstance(error, ValueError) else "Download or copy failed. Check the connection, files, and available space.")
+                if isinstance(error, ValueError):
+                    detail = str(error)
+                elif isinstance(error, HTTPError):
+                    detail = f"The model server returned HTTP {error.code}. Retry later or use local model files."
+                elif isinstance(error, (TimeoutError, URLError)):
+                    detail = "Could not reach the model server. Check your connection or use local model files."
+                elif isinstance(error, OSError) and error.errno == ENOSPC:
+                    detail = "There is not enough free space to install Kokoro. Free some disk space and retry."
+                elif isinstance(error, OSError) and error.errno in {EACCES, EPERM, EROFS}:
+                    detail = "LibreListen could not read or write the model files. Check the folder permissions."
+                else:
+                    detail = "The model could not be installed. Check the files and retry from Voice Studio."
+                self.error.emit(detail)
         elif kind == "preview":
             if error is None and not self.intent:
                 self.preview.setSource(QUrl.fromLocalFile(str(result[0])))

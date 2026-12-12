@@ -21,7 +21,14 @@ ScrollView {
         x: 34
         spacing: 16
         Item { implicitHeight: 17 }
-        Text { text: qsTr("Voice Studio"); font.pixelSize: 50; font.weight: Font.Bold; color: studio.tone.ink }
+        Text {
+            text: qsTr("Voice Studio")
+            font.pixelSize: 50
+            font.weight: Font.Bold
+            color: studio.tone.ink
+            Accessible.role: Accessible.Heading
+            Accessible.name: text
+        }
         RowLayout {
             Layout.fillWidth: true
             Text {

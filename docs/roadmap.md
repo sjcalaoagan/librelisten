@@ -3,7 +3,7 @@
 **Design approved.** The native 0.1.0 development build includes the library, local narration, synchronization, and Voice Studio with custom speech profiles. The table below retains the release acceptance gates.
 
 - **Available** — Paste text, EPUB/TXT/Markdown import, library search and sorting, collections, editable metadata, book deletion, Find in Book, reading modes, bookmarks, and independent paper and application themes. Narration includes verified local model installation, offline preparation, cache relocation, cached-region seeking, manual following, optional native Kokoro word timing, Linux MPRIS, and custom speech profiles with sample previews and per-book consent.
-- **Still open** — Broader EPUB compatibility, sustained narration and audio-gap measurements, wider word-timing and accessibility checks, a separate forced-alignment backend, GPU synthesis qualification, release packaging, and independent Windows/X11 validation.
+- **Still open** — Broader EPUB compatibility, sustained narration and audio-gap measurements, wider word-timing and screen-reader checks, a separate forced-alignment backend, GPU synthesis qualification, and the reader on native Windows.
 
 | Phase | Deliverables | Exit condition |
 | --- | --- | --- |
@@ -13,7 +13,7 @@
 | 3 · Local narration | Add the provider contract, Kokoro CPU profile, model install/preview, media state machine, cache, background buffer, and sentence sync. Start with the faster Kokoro INT8 asset and one sentence per segment. Handle stalls and cache pinning. | Cold start, throughput, offline playback, cache, and sentence timing meet the initial targets. |
 | 4 · Synchronization | Add manual-scroll suspend/return, precise known-region seeking, click-to-read, keyboard controls, native Kokoro word mapping with sentence fallback, and Linux MPRIS. | Sentence alignment survives rate changes and seeks. Word controls require validated timings. Keyboard reader flow passes. |
 | 5 · Voice Studio | Configure OpenAI-compatible speech profiles. Verify model, voice, and format with a fixed sample and offer an audio preview. Add desktop key storage, per-book consent, and hardware detection. | HTTP and bearer-authenticated TLS fixtures verify connectivity, failure handling, and audio. Book text requires permission. CPU synthesis remains available. |
-| 6 · Polish and distribution | Test Linux Wayland and X11 plus Windows. Package without developer tools. Refine first launch, accessibility, diagnostics, and installation docs. | The release candidate passes the Linux gates. Windows support remains beta until a clean Windows run passes. |
+| 6 · Polish and distribution | Add keyboard focus navigation, accessibility states, reduced-motion transitions, and startup diagnostics. Reduce narration worker CPU use and bound cover and audio-cache work. Build per-user Linux and Windows installers and uninstallers. | The packaged Linux reader opens on Wayland and X11. The Windows reader needs a clean Windows run before that package is qualified. |
 
 ## Development verification
 
@@ -24,6 +24,10 @@ The native smoke test ran on CachyOS/Niri at 1024×768 logical with both Kokoro 
 A muted Qt probe of 30 adjacent cached segments measured 5.8 ms median and 6.5 ms p95 from selection of the next passage to `PlayingState`. The audible output gap and sustained narration runs remain release checks.
 
 Phase 5 was exercised with a loopback HTTP server, a hosted-compatible HTTPS fixture with bearer authentication, and both Kokoro CPU models in the native Wayland app. The endpoint checks cover accepted and rejected credentials, WAV and PCM, timeouts, redirects, and malformed audio. The native flow covers profile setup, sample-only tests and previews, denying and granting per-book consent, revocation, cached playback, and hardware reporting.
+
+The Phase 6 Linux package passed install, upgrade, and uninstall in an isolated user prefix, including a path containing spaces. The installed reader opened a local chapter on CachyOS/Niri and in a separate Xvfb/X11 session. The installed Wayland app also passed Kokoro narration and custom speech smoke tests. Under Wine, the Windows package installed, upgraded, generated Kokoro PCM audio, and removed its program files and registry entry while preserving user data. Qt WebEngine did not render a chapter in Wine. Native Windows and Orca/NVDA verification remain release checks. [Installation guide](installation.md)
+
+In a short CPU benchmark on the reference i5-9400F, disabling ONNX worker spinning cut process CPU time from 44.4 s to 23.6 s across five passages. Warm median real-time factor changed from 0.559 to 0.449. A separate probe of 12,900 cached audio lookups took 0.27 s with the metadata cache and 0.85 s with full validation on every lookup.
 
 ## Acceptance checklist
 

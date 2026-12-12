@@ -1,0 +1,96 @@
+name: LibreListen installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux
+          - os: windows-2025
+            target: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.15"
+          require-checksums: true
+      - name: Install Linux desktop test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libdbus-1-3 libegl1 libgl1 libgbm1 libnss3 libasound2t64 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-xkb1 libxkbcommon-x11-0
+      - name: Install the Windows installer compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nsis --no-progress -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "MAKENSIS=${env:ProgramFiles(x86)}\NSIS\makensis.exe" >> $env:GITHUB_ENV
+      - name: Build distributions
+        run: uv run --no-project --python 3.12.14 python packaging/build.py ${{ matrix.target }}
+      - name: Run automated checks
+        run: uv run --locked --python 3.12 python -m unittest discover -s tests -v
+      - name: Verify Linux installation and uninstallation
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export LIBRELISTEN_PREFIX="$RUNNER_TEMP/LibreListen install"
+          export XDG_DATA_HOME="$RUNNER_TEMP/app data"
+          mkdir -p "$RUNNER_TEMP/test-package" "$XDG_DATA_HOME/LibreListen/LibreListen"
+          touch "$XDG_DATA_HOME/LibreListen/LibreListen/keep"
+          (cd dist && sha256sum --check LibreListen-*-linux-*.sha256)
+          tar -xzf "$(find dist -maxdepth 1 -name '*-linux-*.tar.gz')" -C "$RUNNER_TEMP/test-package"
+          "$RUNNER_TEMP/test-package/LibreListen/install.sh"
+          "$RUNNER_TEMP/test-package/LibreListen/install.sh"
+          xvfb-run -a env QT_QPA_PLATFORM=xcb "$LIBRELISTEN_PREFIX/bin/librelisten" --check-installation
+          "$LIBRELISTEN_PREFIX/opt/librelisten/uninstall.sh"
+          test ! -e "$LIBRELISTEN_PREFIX/opt/librelisten"
+          test ! -L "$LIBRELISTEN_PREFIX/bin/librelisten"
+          test ! -e "$XDG_DATA_HOME/applications/io.github.librelisten.LibreListen.desktop"
+          test -f "$XDG_DATA_HOME/LibreListen/LibreListen/keep"
+      - name: Verify Windows installation and uninstallation
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist -Filter '*-setup.exe' | Select-Object -First 1
+          $expected = (Get-Content "$($setup.FullName).sha256").Split(' ')[0]
+          if ((Get-FileHash $setup.FullName -Algorithm SHA256).Hash -ine $expected) { throw "Checksum mismatch" }
+          $install = Join-Path $env:LOCALAPPDATA 'Programs\LibreListen'
+          $data = Join-Path $env:LOCALAPPDATA 'LibreListen\LibreListen'
+          New-Item -ItemType Directory -Path $data -Force | Out-Null
+          New-Item -ItemType File -Path (Join-Path $data 'keep') -Force | Out-Null
+          $setupResult = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($setupResult.ExitCode -ne 0) { throw "Installer failed" }
+          $upgrade = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($upgrade.ExitCode -ne 0) { throw "Upgrade failed" }
+          & "$install\payload\python\python.exe" -I "$install\payload\launch.py" --check-installation
+          if ($LASTEXITCODE -ne 0) { throw "Packaged reader failed" }
+          $uninstall = Start-Process -FilePath "$install\Uninstall LibreListen.exe" -ArgumentList '/S' -Wait -PassThru
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LibreListen'
+          for ($attempt = 0; $attempt -lt 100 -and (Test-Path $key); $attempt++) {
+            Start-Sleep -Milliseconds 200
+          }
+          if ($uninstall.ExitCode -ne 0 -or (Test-Path "$install\payload") -or
+              (Test-Path $key) -or
+              !(Test-Path "$data\keep")) { throw "Uninstaller removed the wrong files or left the app registered" }
+      - run: uv build --sdist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: LibreListen-${{ matrix.target }}-x86_64
+          path: |
+            dist/LibreListen-*
+            dist/librelisten-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0

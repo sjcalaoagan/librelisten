@@ -1,12 +1,13 @@
 """Qt WebEngine resource boundary for a single local reader chapter."""
 
 from html import escape
+from contextlib import closing
 from pathlib import Path
 import re
 import sqlite3
 
 from PySide6.QtCore import QByteArray, QBuffer, QFile, QIODevice, Qt, QSize
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QImageReader
 from PySide6.QtQuick import QQuickImageProvider
 from PySide6.QtWebEngineCore import QWebEngineUrlRequestInterceptor, QWebEngineUrlSchemeHandler
 
@@ -87,16 +88,24 @@ class CoverProvider(QQuickImageProvider):
         match = re.fullmatch(r"([0-9]{1,18})/([0-9a-f]{64})", identifier)
         if match:
             uri = self.database.resolve().as_uri() + "?mode=ro"
-            with sqlite3.connect(uri, uri=True) as database:
+            with closing(sqlite3.connect(uri, uri=True)) as database:
                 row = database.execute(
                     "SELECT content FROM assets JOIN books ON book=books.id AND digest=cover WHERE books.id=? AND digest=?",
                     (int(match[1]), match[2]),
                 ).fetchone()
             if row:
-                image.loadFromData(row[0])
-                if requestedSize.width() > 0 and requestedSize.height() > 0:
-                    image = image.scaled(requestedSize, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                         Qt.TransformationMode.SmoothTransformation)
+                buffer = QBuffer()
+                buffer.setData(QByteArray(row[0]))
+                buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+                decoder = QImageReader(buffer)
+                original = decoder.size()
+                if original.isValid() and requestedSize.isValid() and not requestedSize.isEmpty():
+                    target = original.scaled(requestedSize, Qt.AspectRatioMode.KeepAspectRatioByExpanding)
+                    if target.width() > 1024 or target.height() > 1024:
+                        target = target.scaled(1024, 1024, Qt.AspectRatioMode.KeepAspectRatio)
+                    if target.width() < original.width() or target.height() < original.height():
+                        decoder.setScaledSize(target.expandedTo(QSize(1, 1)))
+                image = decoder.read()
         size.setWidth(image.width())
         size.setHeight(image.height())
         return image

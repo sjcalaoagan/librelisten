@@ -92,7 +92,6 @@ ApplicationWindow {
                         Accessible.description: selected ? qsTr("Current destination") : ""
                         leftAligned: !window.narrow
                         selected: window.screen === modelData.name
-                        motionDuration: backend.settings.motion ? 0 : 160
                         ToolTip.visible: window.narrow && hovered
                         ToolTip.text: modelData.label
                         onClicked: window.goto(modelData.name)

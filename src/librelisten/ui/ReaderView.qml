@@ -55,6 +55,12 @@ ColumnLayout {
         const total = Math.max(0, Math.floor(milliseconds / 1000))
         return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0")
     }
+    function focusReadingRegion() {
+        if (chapter.activeFocus || !chapter.visible || chapter.loadFailed)
+            playButton.forceActiveFocus()
+        else
+            chapter.forceActiveFocus()
+    }
     Connections {
         target: backend
         function onPrefsChanged() { reader.styleChapter() }
@@ -68,6 +74,7 @@ ColumnLayout {
         }
     }
     Shortcut { sequences: [StandardKey.Find]; onActivated: findPanel.open() }
+    Shortcut { sequence: "F6"; onActivated: reader.focusReadingRegion() }
     QtObject {
         id: chapterBridge
         WebChannel.id: "reader"
@@ -92,6 +99,7 @@ ColumnLayout {
             case "previousSentence": backend.skipSentence(-1); break
             case "nextSentence": backend.skipSentence(1); break
             case "find": findPanel.open(); break
+            case "focusRegion": reader.focusReadingRegion(); break
             }
         }
     }
@@ -245,6 +253,7 @@ ColumnLayout {
                 id: chapter
                 objectName: "chapterWebView"
                 property bool ready: false
+                property bool loadFailed: false
                 readonly property bool hasAudioPosition: ["Playing", "Paused", "Buffering", "Generating"].includes(backend.audio.status)
                 readonly property string highlight: {
                     if (!hasAudioPosition)
@@ -263,15 +272,36 @@ ColumnLayout {
                 profile: readerProfile
                 webChannel: channel
                 url: backend.chapterUrl
-                onUrlChanged: ready = false
+                onUrlChanged: {
+                    ready = false
+                    loadFailed = false
+                }
                 onHighlightChanged: reader.place(false)
                 onContextMenuRequested: request => {
                     if (!request.selectedText)
                         request.accepted = true
                 }
                 onLoadingChanged: request => {
-                    if (request.status === WebEngineView.LoadFailedStatus)
-                        reader.place(false)
+                    if (request.url.toString() === url.toString())
+                        loadFailed = request.status === WebEngineView.LoadFailedStatus
+                }
+            }
+            ColumnLayout {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 38, 460)
+                visible: chapter.visible && chapter.loadFailed
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("This chapter could not open. Try loading it again, or return to your library.")
+                    color: backend.readerStyle.ink
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.AlertMessage
+                }
+                Pill {
+                    tone: reader.tone
+                    kind: "outline"
+                    text: qsTr("Reload chapter")
+                    onClicked: chapter.reload()
                 }
             }
             Pill {
@@ -357,6 +387,7 @@ ColumnLayout {
                     Pill { tone: reader.tone; kind: "flat"; text: "|‹"; Accessible.name: qsTr("Previous sentence"); onClicked: backend.skipSentence(-1) }
                     Pill { tone: reader.tone; kind: "flat"; text: "−10"; Accessible.name: qsTr("Rewind ten seconds"); onClicked: backend.skipSeconds(-10) }
                     Pill {
+                        id: playButton
                         objectName: "playButton"
                         tone: reader.tone
                         kind: "primary"

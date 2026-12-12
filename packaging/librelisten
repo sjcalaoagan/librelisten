@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+program=$(readlink -f -- "$0")
+root=$(dirname -- "$program")
+exec "$root/python/bin/python3.12" -I "$root/launch.py" "$@"

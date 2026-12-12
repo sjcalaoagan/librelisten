@@ -1,6 +1,7 @@
 """Kokoro CPU model management and content-addressed audio generation."""
 
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from hashlib import file_digest, sha256
 import importlib.util
 import json
@@ -77,7 +78,12 @@ def install_model(directory: Path, source: Path | None = None, cancelled=lambda:
         installed_bytes = 0
         total_bytes = sum(bundle.file_sizes)
         for name, expected_size in zip(bundle.files, bundle.file_sizes, strict=True):
-            input_stream = (source / name).open("rb") if source else urlopen(bundle.release + name, timeout=20)
+            try:
+                input_stream = (source / name).open("rb") if source else urlopen(bundle.release + name, timeout=20)
+            except FileNotFoundError:
+                if source:
+                    raise ValueError(f"The selected folder is missing {name}. Choose the folder with both Kokoro files.") from None
+                raise
             with input_stream as stream, (staged / name).open("wb") as output:
                 total = 0
                 while chunk := stream.read(256 * 1024):
@@ -132,7 +138,10 @@ class KokoroCPU:
                 raise ValueError("The installed Kokoro files did not pass their integrity check.")
             onnxruntime.disable_telemetry_events()
             model, voices = (self.directory / name for name in self.bundle.files)
-            session = onnxruntime.InferenceSession(str(model), providers=["CPUExecutionProvider"])
+            options = onnxruntime.SessionOptions()
+            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+            session = onnxruntime.InferenceSession(str(model), sess_options=options, providers=["CPUExecutionProvider"])
             self.engine = Kokoro.from_session(session, str(voices))
 
         language = VOICES[voice][2]
@@ -181,6 +190,7 @@ class AudioCache:
     def __init__(self, directory: Path):
         self.directory = directory
         self.directory.mkdir(parents=True, exist_ok=True)
+        self._validated = lru_cache(maxsize=256)(self._inspect)
 
     def paths(self, key: str):
         folder = self.directory / key
@@ -188,6 +198,17 @@ class AudioCache:
 
     def read(self, key: str) -> CachedAudio | None:
         audio, timing = self.paths(key)
+        try:
+            fingerprints = []
+            for path in (audio, timing):
+                stat = path.stat()
+                fingerprints.append((stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+        except OSError:
+            return None
+        return self._validated(audio, timing, tuple(fingerprints))
+
+    @staticmethod
+    def _inspect(audio: Path, timing: Path, _fingerprints: tuple) -> CachedAudio | None:
         try:
             metadata = json.loads(timing.read_text())
             with wave.open(str(audio), "rb") as wav:

@@ -1,13 +1,18 @@
 "use strict";
 
 const epoch = Number(document.documentElement.dataset.epoch);
-const nodes = [...document.querySelectorAll("[data-s]")];
 const anchors = new Map();
-for (const node of nodes) {
+const sentences = new Map();
+const paragraphs = new Map();
+for (const node of document.querySelectorAll("[data-s]")) {
   if (!anchors.has(node.dataset.s)) {
     anchors.set(node.dataset.s, node);
+    sentences.set(node.dataset.s, []);
     node.tabIndex = 0;
   }
+  if (!paragraphs.has(node.dataset.b)) paragraphs.set(node.dataset.b, []);
+  sentences.get(node.dataset.s).push(node);
+  paragraphs.get(node.dataset.b).push(node);
 }
 
 let bridge;
@@ -24,7 +29,7 @@ window.readerWord = (sentence, start, end, expected) => {
   if (normalizedSentence?.sentence !== sentence) {
     const characters = [];
     const locations = [];
-    for (const span of nodes.filter(node => Number(node.dataset.s) === sentence)) {
+    for (const span of sentences.get(String(sentence)) ?? []) {
       const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
       while (walker.nextNode()) {
         const node = walker.currentNode;
@@ -76,7 +81,7 @@ window.readerStyle = properties => {
 
 window.readerMatch = sentence => {
   for (const node of found) node.classList.remove("found");
-  found = nodes.filter(node => node.dataset.s === String(sentence));
+  found = sentences.get(String(sentence)) ?? [];
   for (const node of found) node.classList.add("found");
 };
 
@@ -85,9 +90,9 @@ window.readerPosition = (sentence, highlight, follow, force, scrollSentence = se
   active = [];
   const target = anchors.get(String(sentence));
   if (target && highlight === "paragraph") {
-    active = nodes.filter(node => node.dataset.b === target.dataset.b);
+    active = paragraphs.get(target.dataset.b);
   } else if (target && highlight === "sentence") {
-    active = nodes.filter(node => node.dataset.s === target.dataset.s);
+    active = sentences.get(target.dataset.s);
   }
   for (const node of active) node.classList.add("spoken");
   if (force) manual = false;
@@ -103,6 +108,11 @@ document.addEventListener("click", event => {
   if (getSelection().isCollapsed) activate(event.target.closest("[data-s]"));
 });
 document.addEventListener("keydown", event => {
+  if (event.key === "F6" && bridge) {
+    event.preventDefault();
+    bridge.key(epoch, "focusRegion");
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "f" && bridge) {
     event.preventDefault();
     bridge.key(epoch, "find");

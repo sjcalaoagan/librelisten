@@ -8,7 +8,7 @@ Button {
     property bool selected: false
     property bool leftAligned: false
     property bool wrapText: false
-    property int motionDuration: backend.settings.motion ? 0 : 160
+    readonly property int motionDuration: backend.settings.motion ? 0 : 120
     font.pixelSize: 14
     font.weight: Font.DemiBold
     leftPadding: leftAligned ? 17 : 15
@@ -17,8 +17,9 @@ Button {
     bottomPadding: 6
     implicitHeight: Math.max(44, implicitContentHeight + topPadding + bottomPadding)
     hoverEnabled: true
-    opacity: enabled ? 1 : 0.48
+    opacity: enabled || selected ? 1 : 0.48
     Accessible.name: text
+    Accessible.selected: selected
 
     contentItem: Text {
         text: control.text
@@ -39,6 +40,9 @@ Button {
                 (control.kind === "tonal" ? control.tone.panel : "transparent"))
         border.width: control.visualFocus ? 2 : (["outline", "danger"].includes(control.kind) ? 1 : 0)
         border.color: control.visualFocus ? (control.kind === "primary" ? control.tone.primaryText : control.tone.focus) : control.tone.outline
-        Behavior on color { ColorAnimation { duration: control.motionDuration } }
+        Behavior on color {
+            enabled: control.motionDuration > 0
+            ColorAnimation { duration: control.motionDuration; easing.type: Easing.OutCubic }
+        }
     }
 }

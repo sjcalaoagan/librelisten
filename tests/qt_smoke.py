@@ -102,6 +102,16 @@ def run():
         assert not paste.property("visible")
         reader = until(lambda: window.findChild(QObject, "chapterWebView"), "Reader view missing")
         until(lambda: reader.property("ready"), f"Reader WebChannel did not load: {messages}")
+        play = control("playButton")
+        backend_motion = controller.settings["motion"]
+        controller.setSetting("motion", True)
+        assert play.property("motionDuration") == 0
+        controller.setSetting("motion", backend_motion)
+        play.forceActiveFocus()
+        QTest.keyClick(window, Qt.Key.Key_F6)
+        until(lambda: reader.property("activeFocus"), "F6 did not move focus to the chapter")
+        QTest.keyClick(window, Qt.Key.Key_F6)
+        until(lambda: play.property("activeFocus"), "F6 did not return focus to playback")
 
         sink = Result()
         component = QQmlComponent(engine)

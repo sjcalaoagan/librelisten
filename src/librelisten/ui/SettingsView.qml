@@ -183,7 +183,7 @@ ScrollView {
             Switch { text: qsTr("Reduced motion"); checked: backend.settings.motion; onToggled: backend.setSetting("motion", checked) }
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Use Tab to move focus, Ctrl+O to import, and Ctrl+Shift+V to open Paste text. In a chapter, Enter reads the focused sentence and Space plays or pauses.")
+                text: qsTr("Use Tab to move focus, Ctrl+O to import, and Ctrl+Shift+V to open Paste text. In the reader, F6 switches between the chapter and the playback controls. Press Enter to read the focused sentence or Space to play or pause.")
                 color: view.tone.muted
                 wrapMode: Text.WordWrap
             }
