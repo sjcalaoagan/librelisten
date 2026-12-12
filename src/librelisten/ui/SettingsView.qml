@@ -251,84 +251,12 @@ ScrollView {
                         return qsTr("Checking GitHub…")
                     switch (release.result) {
                     case "current": return qsTr("No newer stable release is available.")
-                    case "unavailable": return qsTr("GitHub did not return a published release. Private repositories require a read-only GitHub token.")
-                    case "denied": return qsTr("GitHub denied access. Check your token and repository access.")
+                    case "unavailable": return qsTr("GitHub did not return a published release.")
+                    case "denied": return qsTr("GitHub denied access to the release feed.")
                     case "limited": return qsTr("GitHub has temporarily limited update checks. Try again later.")
                     case "invalid": return qsTr("GitHub returned release information LibreListen could not read.")
                     case "failed": return qsTr("Could not check GitHub. Check your connection and try again.")
                     default: return release.available ? qsTr("Version %1 is available.").arg(release.available) : ""
-                    }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Pill {
-                    objectName: "openGitHubToken"
-                    tone: view.tone
-                    kind: "text"
-                    text: qsTr("Use GitHub token…")
-                    enabled: !releasePanel.release.checking
-                    onClicked: githubTokenDialog.open()
-                }
-                Pill {
-                    tone: view.tone
-                    kind: "text"
-                    text: qsTr("Clear session token")
-                    visible: releasePanel.release.hasToken
-                    enabled: !releasePanel.release.checking
-                    onClicked: backend.updates.setSessionToken("")
-                }
-            }
-            Dialog {
-                id: githubTokenDialog
-                modal: true
-                parent: Overlay.overlay
-                anchors.centerIn: parent
-                width: Math.min(500, parent.width - 40)
-                title: qsTr("GitHub token for this session")
-                property bool invalidToken: false
-                onOpened: githubToken.forceActiveFocus()
-                onClosed: {
-                    githubToken.clear()
-                    invalidToken = false
-                }
-                ColumnLayout {
-                    width: githubTokenDialog.availableWidth
-                    Text {
-                        Layout.fillWidth: true
-                        color: view.tone.muted
-                        wrapMode: Text.WordWrap
-                        text: qsTr("For a private repository, use a token with read access to LibreListen’s repository contents.")
-                    }
-                    TextField {
-                        id: githubToken
-                        objectName: "releaseGitHubToken"
-                        Layout.fillWidth: true
-                        echoMode: TextInput.Password
-                        inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                        Accessible.name: qsTr("GitHub token")
-                    }
-                    Text {
-                        visible: githubTokenDialog.invalidToken
-                        color: view.tone.error
-                        text: qsTr("Enter a valid GitHub token.")
-                    }
-                }
-                footer: DialogButtonBox {
-                    Button { text: qsTr("Cancel"); DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
-                    Button {
-                        objectName: "submitGitHubToken"
-                        text: qsTr("Use token and check")
-                        enabled: githubToken.text.trim().length > 0
-                        DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
-                        onClicked: {
-                            if (backend.updates.setSessionToken(githubToken.text)) {
-                                githubTokenDialog.close()
-                                backend.updates.checkNow()
-                            } else {
-                                githubTokenDialog.invalidToken = true
-                            }
-                        }
                     }
                 }
             }

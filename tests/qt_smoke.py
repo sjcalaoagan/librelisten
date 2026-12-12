@@ -90,8 +90,19 @@ def run():
                          f"Missing control: {name}")
 
         screenshot("home")
-        paste = window.findChild(QObject, "pasteDialog")
-        assert QMetaObject.invokeMethod(paste, "open")
+        assert control("appLogo").property("implicitWidth") > 0, "The app logo did not load"
+        primary = control("homePrimaryAction")
+        paste_action = control("homePasteText")
+        assert primary.property("text") == "Import EPUB" and primary.property("kind") == "primary"
+        assert paste_action.property("kind") == "outline"
+        files = control("importFilesDialog")
+        click(primary)
+        until(lambda: files.property("visible"), "The home import action did not open the picker")
+        assert QMetaObject.invokeMethod(files, "close")
+        until(lambda: not files.property("visible"), "The import picker did not close")
+        paste = control("pasteDialog")
+        click(paste_action)
+        until(lambda: paste.property("visible"), "The home paste action did not open the dialog")
         text = window.findChild(QObject, "pasteText")
         title = window.findChild(QObject, "pasteTitle")
         title.setProperty("text", "Pasted chapter")
@@ -400,27 +411,26 @@ QtObject {
             replies.extend([(404, b"", {}), (200, release_data("v9.0.1"), {}),
                             (200, release_data("v9.0.1"), {})])
             click(control("settingsCategory8"))
+            assert not find_item(window.contentItem(), "openGitHubToken")
             click(control("checkForUpdates"))
-            until(lambda: backend_updates.state["result"] == "unavailable", "Missing feedback for a private feed")
-            click(control("openGitHubToken"))
-            control("releaseGitHubToken").setProperty("text", "fixture-token")
-            click(control("submitGitHubToken"))
+            until(lambda: backend_updates.state["result"] == "unavailable", "Missing feedback for an unavailable release")
+            click(control("checkForUpdates"))
             notice = control("releaseNotice")
             until(lambda: notice.property("visible"), "A newer release did not show the update banner")
             assert "9.0.1" in backend_updates.state["releaseUrl"]
-            assert requests[-1][1] == "Bearer fixture-token"
+            assert requests[-1][1] is None
             screenshot("update-notification")
             click(control("dismissReleaseNotice"))
             assert not notice.property("visible")
             click(control("checkForUpdates"))
             until(lambda: not backend_updates.state["checking"], "Second update check did not finish")
             assert not notice.property("visible") and backend_updates.state["available"] == "9.0.1"
-    print("Native paste, Find in Book, library deletion, collections, live Sepia, and bookmarks passed."
+    print("App logo, Home import and paste, Find in Book, library deletion, collections, live Sepia, and bookmarks passed."
           + (" Real CPU narration, paused chapter seeking, cache relocation, and sentence advance passed." if args.model else "")
           + (" Native word timing and sentence fallback passed." if args.timed_model else "")
           + (" Speech profile editor, endpoint test, preview, consent, offline cache, and hardware detection passed."
              if args.speech_api else "")
-          + (" GitHub update notification, token prompt, and dismissal passed." if args.updates else ""))
+          + (" Public GitHub update checks, notifications, and dismissal passed." if args.updates else ""))
 
 
 if __name__ == "__main__":

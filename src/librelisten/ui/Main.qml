@@ -100,8 +100,14 @@ ApplicationWindow {
                         implicitWidth: 37
                         implicitHeight: 37
                         radius: 13
-                        color: theme.primary
-                        Text { anchors.centerIn: parent; text: "≋"; color: theme.primaryText; font.pixelSize: 26; font.weight: Font.Bold }
+                        color: theme.dark ? theme.raised : theme.blushText
+                        Image {
+                            objectName: "appLogo"
+                            anchors.fill: parent
+                            source: "logo.png"
+                            fillMode: Image.PreserveAspectFit
+                            mipmap: true
+                        }
                     }
                     Text {
                         visible: !window.narrow
@@ -215,6 +221,7 @@ ApplicationWindow {
 
     FileDialog {
         id: files
+        objectName: "importFilesDialog"
         title: qsTr("Import books and documents")
         fileMode: FileDialog.OpenFiles
         nameFilters: [qsTr("Readable documents (*.epub *.txt *.md *.markdown)")]

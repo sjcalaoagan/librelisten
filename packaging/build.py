@@ -69,6 +69,7 @@ def build(target: str, output: Path, python_dir: Path):
             with tarfile.open(staged, "w:gz", compresslevel=5) as archive:
                 archive.add(bundle, arcname="LibreListen")
         else:
+            shutil.copy2(SCRIPTS / "librelisten.ico", payload)
             compiler = os.environ.get("MAKENSIS", "makensis")
             flag = "/" if os.name == "nt" else "-"
             artifact = output / f"LibreListen-{version}-windows-x86_64-setup.exe"
