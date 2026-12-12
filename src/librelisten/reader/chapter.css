@@ -42,3 +42,9 @@ td, th { padding: .4em; border: 1px solid var(--muted); }
   outline: 1px dashed var(--mark);
   outline-offset: .08em;
 }
+
+::highlight(spoken-word) {
+  background: var(--highlight);
+  color: var(--ink);
+  text-decoration: underline double var(--mark);
+}

@@ -3,6 +3,7 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import logging
+from os import utime
 from pathlib import Path
 import shutil
 from threading import Event
@@ -10,7 +11,7 @@ from threading import Event
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 
-from .speech import AudioCache, KokoroCPU, SAMPLE, Segment, install_model
+from .speech import AudioCache, CachedAudio, KokoroCPU, MODELS, SAMPLE, Segment, install_model
 
 
 LOG = logging.getLogger(__name__)
@@ -24,9 +25,13 @@ class Playback(QObject):
     work_done = Signal(object, object, object)
     install_progress = Signal(int)
     book_audio_removed = Signal(str)
+    cache_copied = Signal(object)
 
     def __init__(self, model: Path, cache: Path, parent: QObject | None = None):
         super().__init__(parent)
+        self.model_root = model.parent
+        self.default_model_dir = model
+        self.model_kind = "fast"
         self.provider = KokoroCPU(model)
         self.cache = AudioCache(cache)
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="narration")
@@ -56,6 +61,8 @@ class Playback(QObject):
         self.resume_ms = 0
         self.loading_path = None
         self.loading_key = None
+        self.loaded_audio: CachedAudio | None = None
+        self.timeline: list[tuple[int, int, int]] = []
         self.intent = False
         self.status = "Ready"
         self.pending = None
@@ -64,6 +71,8 @@ class Playback(QObject):
         self.offline = deque()
         self.download_done = 0
         self.download_total = 0
+        self.download_bytes = 0
+        self.moving_cache = False
         self.installing = False
         self.install_value = 0
         self.cancel_install = Event()
@@ -77,17 +86,19 @@ class Playback(QObject):
     def configure(self, segments: list[Segment], chapter: int, sentence: int, offset_ms: int = 0):
         self.stop()
         self.offline.clear()
-        self.download_done = self.download_total = 0
+        self.download_done = self.download_total = self.download_bytes = 0
         self.segments = segments
         self.indices = {(item.chapter, item.sentence): i for i, item in enumerate(segments)}
         self.index = self.indices.get((chapter, sentence), -1)
         self.resume_ms = offset_ms
+        self.refresh_timeline()
         self.changed.emit()
 
     def choose(self, chapter: int, sentence: int, play: bool = False, offset_ms: int = 0):
         self.stop()
         self.index = self.indices.get((chapter, sentence), -1)
         self.resume_ms = offset_ms
+        self.refresh_timeline()
         if play:
             self.play()
         self.changed.emit()
@@ -99,16 +110,99 @@ class Playback(QObject):
         self.stop()
         self.voice = voice
         self.offline.clear()
-        self.download_done = self.download_total = 0
+        self.download_done = self.download_total = self.download_bytes = 0
         if was_playing:
             self.play()
         self.changed.emit()
+
+    def select_model(self, kind: str) -> bool:
+        if kind == self.model_kind:
+            return True
+        if self.pending is not None:
+            self.error.emit("Pause and wait for the current audio task before switching models.")
+            return False
+        was_playing = self.intent
+        self.stop()
+        self.provider.close()
+        self.model_kind = kind
+        bundle = MODELS[kind]
+        folder = self.default_model_dir if kind == "fast" else self.model_root / bundle.folder
+        self.provider = KokoroCPU(folder, bundle)
+        self.cancel_download()
+        self.refresh_timeline()
+        if was_playing and self.provider.available():
+            self.play()
+        self.changed.emit()
+        return True
+
+    @property
+    def offset(self) -> int:
+        return self.resume_ms or int(self.player.position())
+
+    @property
+    def word(self):
+        if self.loaded_audio is not None:
+            return next((cue for cue in self.loaded_audio.words if cue.start_ms <= self.offset < cue.end_ms), None)
+        return None
+
+    def refresh_timeline(self):
+        """Build a bounded, contiguous window around the current chapter passage."""
+        self.timeline = []
+        if self.segment is None or self.segment.revision in self.deleted_books:
+            return
+        chapter = self.segment.chapter
+        entries = []
+        for index in range(self.index, max(-1, self.index - 65), -1):
+            segment = self.segments[index]
+            if segment.chapter != chapter:
+                break
+            audio = self.loaded_audio if index == self.index and self.loaded_audio else self.cache.read(self._key(segment))
+            if not audio:
+                break
+            entries.append((index, audio.duration))
+        if not entries:
+            return
+        entries.reverse()
+        for index in range(self.index + 1, min(len(self.segments), self.index + 65)):
+            segment = self.segments[index]
+            if segment.chapter != chapter:
+                break
+            audio = self.cache.read(self._key(segment))
+            if not audio:
+                break
+            entries.append((index, audio.duration))
+        cursor = 0
+        for index, duration in entries:
+            self.timeline.append((index, cursor, duration))
+            cursor += duration
+
+    def timeline_display(self) -> tuple[int, int, bool]:
+        if not self.timeline:
+            return 0, 0, False
+        first = self.segments[self.timeline[0][0]]
+        last_index, last_start, duration = self.timeline[-1]
+        full = first.sentence == 0 and (last_index == len(self.segments) - 1
+                                      or self.segments[last_index + 1].chapter != first.chapter)
+        current = next((start + min(self.offset, length) for index, start, length in self.timeline if index == self.index), 0)
+        return current, last_start + duration, full
+
+    def seek_window(self, offset: int):
+        if not self.timeline:
+            return
+        _, length, _ = self.timeline_display()
+        target = max(0, min(offset, length - 1))
+        for index, start, duration in self.timeline:
+            if target < start + duration:
+                self._jump_to(index, target - start)
+                break
 
     def stop(self):
         self.intent = False
         self.epoch += 1
         self.resume_ms = 0
         self.loading_key = self.loading_path = None
+        self.loaded_audio = None
+        self.timeline = []
         self.failed_prefetch = None
         self.player.stop()
         self.player.setSource(QUrl())
@@ -123,6 +217,9 @@ class Playback(QObject):
         self.changed.emit()
 
     def play(self):
+        if self.moving_cache:
+            self.error.emit("Wait for the audio cache to finish moving.")
+            return
         if self.segment is None:
             self.error.emit("There is no narratable text at this location.")
             return
@@ -150,7 +247,7 @@ class Playback(QObject):
             return
         cached = self.cache.read(self._key(segment))
         if cached:
-            self._load(segment, cached[0])
+            self._load(segment, cached)
         elif not self.provider.available():
             self.intent = False
             self.status = "Error"
@@ -159,11 +256,16 @@ class Playback(QObject):
             self._generate(segment, "foreground")
         self.changed.emit()
 
-    def _load(self, segment: Segment, path: Path):
-        self.loading_path = path
+    def _load(self, segment: Segment, audio: CachedAudio):
+        self.loading_path = audio.path
         self.loading_key = self._key(segment)
-        # Distinct sentence keys give each source an independent resume position.
-        url = QUrl.fromLocalFile(str(path))
+        self.loaded_audio = audio
+        try:
+            utime(audio.path, None)
+        except OSError:
+            pass
+        self.refresh_timeline()
+        url = QUrl.fromLocalFile(str(audio.path))
         if self.player.source() != url:
             self.player.setSource(url)
         elif self.player.mediaStatus() in {QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia}:
@@ -187,6 +289,9 @@ class Playback(QObject):
             self._start_loaded()
         elif status == QMediaPlayer.MediaStatus.StalledMedia and self.intent:
             self.status = "Buffering"
+        elif (status == QMediaPlayer.MediaStatus.BufferedMedia and self.intent
+              and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState):
+            self.status = "Playing"
         elif status == QMediaPlayer.MediaStatus.EndOfMedia and self.intent:
             if self.index + 1 >= len(self.segments):
                 self.pause()
@@ -201,6 +306,7 @@ class Playback(QObject):
             self.intent = False
             self.status = "Error"
             self.loading_path = self.loading_key = None
+            self.loaded_audio = None
             self.error.emit(description or "The audio file could not be played.")
             self.changed.emit()
 
@@ -224,24 +330,39 @@ class Playback(QObject):
         self.stop()
         self.index = destination
         self.resume_ms = offset
-        self.selected.emit(self.segment)
         self.intent = was_playing
+        self.selected.emit(self.segment)
         if self.intent:
             self._play_selected(buffering)
+        else:
+            self.status = "Paused"
+            cached = self.cache.read(self._key(self.segment))
+            if cached:
+                self._load(self.segment, cached)
+        self.refresh_timeline()
         self.changed.emit()
 
     def seek(self, position: int):
-        if self.player.isSeekable():
+        if self.player.isSeekable() and self.loading_path is not None:
+            self.resume_ms = 0
             self.player.setPosition(max(0, min(position, max(0, self.player.duration() - 1))))
+        elif self.timeline and self.segment is not None:
+            cached = self.cache.read(self._key(self.segment))
+            if cached:
+                self.resume_ms = max(0, min(position, cached.duration - 1))
+                self._load(self.segment, cached)
 
-    def skip(self, seconds: int):
+    def skip_ms(self, delta: int):
         if self.segment is None:
             return
-        duration = self.player.duration()
+        duration = self.loaded_audio.duration if self.loaded_audio else self.player.duration()
         if duration <= 0:
-            self.jump(1 if seconds > 0 else -1)
+            duration = next((size for index, _, size in self.timeline if index == self.index), 0)
+        if duration <= 0:
+            if delta:
+                self.jump(1 if delta > 0 else -1)
             return
-        offset = self.player.position() + seconds * 1000
+        offset = self.offset + delta
         destination = self.index
         while offset < 0 and destination > 0:
             destination -= 1
@@ -286,9 +407,7 @@ class Playback(QObject):
             return
         if self.deleted_books:
             revision, chapters = next(iter(self.deleted_books.items()))
-            self._submit(("delete", self.epoch, revision), lambda: self.cache.remove_book(
-                revision, chapters, self.provider.identity,
-            ))
+            self._submit(("delete", self.epoch, revision), lambda: self._delete_audio(revision, chapters))
             return
         if self.intent and self.segment is not None:
             current_key = self._key(self.segment)
@@ -312,10 +431,12 @@ class Playback(QObject):
         while self.offline:
             segment = self.offline[0]
             key = self._key(segment)
-            if self.cache.read(key):
+            cached = self.cache.read(key)
+            if cached:
                 self.cache.pin(key)
                 self.offline.popleft()
                 self.download_done += 1
+                self.download_bytes += cached.path.stat().st_size
                 continue
             if self.provider.available():
                 self._generate(segment, "offline")
@@ -335,7 +456,19 @@ class Playback(QObject):
             return
         self.pending = None
         kind, epoch, key = job
-        if kind == "delete":
+        if kind == "move":
+            self.moving_cache = False
+            if error is None:
+                self.cache_copied.emit(result)
+            else:
+                LOG.warning("Audio cache move failed (%s)", type(error).__name__)
+                self.error.emit(str(error) if isinstance(error, ValueError)
+                                else "Could not move the audio cache. The current cache is still active.")
+        elif kind == "retire":
+            if error is not None:
+                LOG.warning("Old cache cleanup failed (%s)", type(error).__name__)
+                self.error.emit("The new cache is active. Some old cache files could not be removed.")
+        elif kind == "delete":
             self.deleted_books.pop(key, None)
             if error is not None:
                 LOG.warning("Book audio cleanup failed (%s)", type(error).__name__)
@@ -368,6 +501,7 @@ class Playback(QObject):
         self._schedule_next()
         if self.pending is None:
             self.clean_cache(self.limit)
+        self.refresh_timeline()
         self.changed.emit()
 
     def preview_voice(self, voice: str):
@@ -390,9 +524,9 @@ class Playback(QObject):
         self.installing = True
         self.install_value = 0
         self.cancel_install.clear()
-        path = self.provider.directory
+        path, bundle = self.provider.directory, self.provider.bundle
         self._submit(("install", self.epoch, ""), lambda: install_model(
-            path, source, self.cancel_install.is_set, self.install_progress.emit,
+            path, source, self.cancel_install.is_set, self.install_progress.emit, bundle,
         ))
         self.changed.emit()
 
@@ -409,13 +543,34 @@ class Playback(QObject):
     def download(self, chapter: int | None = None):
         self.offline = deque(item for item in self.segments if chapter is None or item.chapter == chapter)
         self.download_total = len(self.offline)
-        self.download_done = 0
+        self.download_done = self.download_bytes = 0
         self._schedule_next()
 
     def cancel_download(self):
         self.offline.clear()
         self.download_total = self.download_done = 0
         self.changed.emit()
+
+    def move_cache(self, parent: Path):
+        if self.intent or self.pending is not None:
+            self.error.emit("Pause narration and wait for active audio tasks before moving the cache.")
+            return
+        previous_offset = self.offset
+        self.stop()
+        self.resume_ms = previous_offset
+        self.moving_cache = True
+        self._submit(("move", self.epoch, ""), lambda: self.cache.relocate(parent))
+        self.changed.emit()
+
+    def use_cache(self, destination: Path):
+        previous = self.cache
+        self.cache = AudioCache(destination)
+        self.refresh_timeline()
+        self._submit(("retire", self.epoch, ""), previous.retire)
+
+    def _delete_audio(self, revision: str, chapters: str):
+        for model in MODELS.values():
+            self.cache.remove_book(revision, chapters, model.identity)
 
     def forget_book(self, revision: str, chapters: str):
         self.deleted_books[revision] = chapters
@@ -442,7 +597,7 @@ class Playback(QObject):
         self.worker.shutdown(wait=True, cancel_futures=True)
         for revision, chapters in self.deleted_books.items():
             try:
-                self.cache.remove_book(revision, chapters, self.provider.identity)
+                self._delete_audio(revision, chapters)
             except (ValueError, OSError):
                 LOG.warning("Book audio cleanup could not finish during shutdown")
             else:

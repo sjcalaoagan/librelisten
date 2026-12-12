@@ -7,6 +7,7 @@ ScrollView {
     required property QtObject tone
     signal openStudio()
     signal setup()
+    signal chooseCacheFolder()
     property int section: 0
     property string usage: ""
     readonly property var categories: [
@@ -141,7 +142,24 @@ ScrollView {
     Component {
         id: storage
         ColumnLayout {
+            Connections {
+                target: backend
+                function onPrefsChanged() { view.usage = backend.cacheUsage() }
+            }
             Text { text: view.usage; color: view.tone.muted }
+            Text {
+                Layout.fillWidth: true
+                text: backend.audio.cachePath
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: view.tone.muted
+            }
+            Pill {
+                tone: view.tone
+                text: backend.audio.movingCache ? qsTr("Moving audio…") : qsTr("Move audio cache…")
+                enabled: !backend.audio.busy && !backend.audio.playing
+                onClicked: view.chooseCacheFolder()
+            }
             RowLayout {
                 Text { Layout.fillWidth: true; text: qsTr("Automatic cache limit"); color: view.tone.ink }
                 ComboBox {

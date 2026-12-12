@@ -10,7 +10,7 @@ from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 from .documents import find_passages, plain_book, read_book
 from .library import Library
 from .playback import Playback
-from .speech import Segment, VOICES
+from .speech import MODELS, Segment, VOICES
 
 
 LOG = logging.getLogger(__name__)
@@ -18,7 +18,7 @@ DEFAULTS = {
     "theme": "light", "paper": "match", "font": "serif", "size": 20, "width": 680, "leading": 1.85,
     "weight": 400, "spacing": 0, "highlight": "sentence", "highlightColor": "rose", "follow": True,
     "contrast": False, "motion": False, "speed": 1.0, "volume": 80, "buffer": 45, "cacheLimit": 2,
-    "voice": "af_heart", "onboarded": False,
+    "voice": "af_heart", "model": "fast", "cachePath": "", "onboarded": False,
 }
 PAPERS = {
     "light": ["#fdfbf8", "#2c2524", "#594d4b", "#915568", "#eddae1", "#dfe8d6", "#ecdfbf"],
@@ -35,6 +35,7 @@ class Controller(QObject):
     pageRequested = Signal(str)
     positionRequested = Signal(bool)
     audioChanged = Signal()
+    narrationSeeked = Signal()
     importingChanged = Signal()
     message = Signal(str)
     imported = Signal(object, object)
@@ -53,12 +54,16 @@ class Controller(QObject):
         self.importing = False
         self.import_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-import")
         self.imported.connect(self._import_finished)
-        self.playback = Playback(data / "models" / "kokoro-v1.0-int8", cache / "audio", self)
+        saved_cache = self.prefs["cachePath"]
+        audio_cache = Path(saved_cache) if saved_cache and Path(saved_cache).is_dir() else cache / "audio"
+        self.playback = Playback(data / "models" / "kokoro-v1.0-int8", audio_cache, self)
+        self.playback.cache_copied.connect(self._cache_copied)
         self.playback.changed.connect(self.audioChanged)
         self.playback.error.connect(self.message)
         self.playback.selected.connect(self._on_audio_selection)
         self.playback.finished.connect(self._finished_book)
         self.playback.book_audio_removed.connect(self._complete_audio_deletion)
+        self.playback.select_model(self.prefs["model"] if self.prefs["model"] in MODELS else "fast")
         for key in ("voice", "speed", "volume", "buffer", "cacheLimit"):
             self._apply_setting(key, self.prefs[key])
         for deletion in self.library.pending_audio_deletions():
@@ -132,11 +137,20 @@ class Controller(QObject):
     def audio(self):
         media = self.playback
         segment = media.segment
+        position, duration, full_chapter = media.timeline_display()
+        active_word = media.word
+        timing_words = bool(media.loaded_audio and media.loaded_audio.words)
         return {
             "status": media.status, "playing": media.intent, "position": int(media.player.position()),
             "chapter": segment.chapter if segment else self.chapter_index,
             "sentence": segment.sentence if segment else self.sentence,
             "duration": int(media.player.duration()), "seekable": media.player.isSeekable(),
+            "windowPosition": position, "windowDuration": duration, "fullChapter": full_chapter,
+            "nativeWords": timing_words, "word": [active_word.start, active_word.end] if active_word else [],
+            "wordSource": segment.text if timing_words and segment else "",
+            "modelSize": media.provider.bundle.size_mib, "busy": media.pending is not None,
+            "cachePath": str(media.cache.directory), "movingCache": media.moving_cache,
+            "downloadSize": f"{media.download_bytes / (1024 ** 2):.1f} MiB",
             "available": media.provider.available(), "installing": media.installing,
             "modelPresent": media.provider.directory.exists(), "installValue": media.install_value,
             "downloadDone": media.download_done, "downloadTotal": media.download_total,
@@ -164,13 +178,13 @@ class Controller(QObject):
     def setSetting(self, name: str, value):
         choices = {
             "theme": ("light", "dark"), "paper": ("match", "light", "dark", "sepia"),
-            "font": ("serif", "sans", "wide"), "highlight": ("sentence", "paragraph", "off"),
+            "font": ("serif", "sans", "wide"), "highlight": ("sentence", "paragraph", "word", "combined", "off"),
             "highlightColor": ("rose", "sage", "amber"), "voice": tuple(VOICES),
             "speed": (.75, 1, 1.25, 1.5, 2), "cacheLimit": (1, 2, 5, 10),
         }
         numbers = {"size": (14, 34), "width": (420, 860), "leading": (1.3, 2.2),
                    "spacing": (0, .12), "weight": (400, 600), "volume": (0, 100), "buffer": (15, 120)}
-        if name not in DEFAULTS:
+        if name not in DEFAULTS or name in {"model", "cachePath"}:
             return
         if name in choices and value not in choices[name]:
             return
@@ -192,6 +206,19 @@ class Controller(QObject):
             self.positionRequested.emit(value)
         elif name == "highlight":
             self.positionRequested.emit(False)
+
+    @Slot(str)
+    def selectModel(self, kind: str):
+        if kind not in MODELS or kind == self.playback.model_kind:
+            return
+        self._save_audio()
+        if self.playback.select_model(kind):
+            self.library.set_setting("model", kind)
+            self.prefs["model"] = kind
+            if self.book and self.playback.segment:
+                segment = self.playback.segment
+                self.library.audio_progress(self.book["id"], segment.chapter, segment.sentence, 0)
+            self.prefsChanged.emit()
 
     @Slot(str, str)
     def pasteText(self, title: str, text: str):
@@ -273,10 +300,16 @@ class Controller(QObject):
             for chapter, content in enumerate(self.chapters)
             for sentence, text in enumerate(content.sentences)
         ]
-        offset = self.book["audio_ms"] if (self.chapter_index, self.sentence) == (
-            self.book["audio_chapter"], self.book["audio_sentence"],
-        ) else 0
-        self.playback.configure(segments, self.chapter_index, self.sentence, offset)
+        target = self.chapter_index, self.sentence
+        audio_target = self.book["audio_chapter"], self.book["audio_sentence"]
+        offset = self.book["audio_ms"]
+        if offset > 0 and any((segment.chapter, segment.sentence) == audio_target for segment in segments):
+            if audio_target != target:
+                self.following = False
+            target = audio_target
+        else:
+            offset = 0
+        self.playback.configure(segments, *target, offset)
         self._reload()
         self.pageRequested.emit("Reader")
         self.libraryChanged.emit()
@@ -393,7 +426,7 @@ class Controller(QObject):
 
     @Slot(int, int)
     def readPosition(self, epoch: int, sentence: int):
-        if self._valid_anchor(epoch, sentence) and not self.playback.intent and self.sentence != sentence:
+        if self._valid_anchor(epoch, sentence) and not self.following and self.sentence != sentence:
             self.sentence = sentence
             self.library.progress(self.book["id"], self.chapter_index, sentence)
             self.readingChanged.emit()
@@ -419,16 +452,36 @@ class Controller(QObject):
             self.readingChanged.emit()
 
     @Slot()
-    def togglePlayback(self):
-        if self.playback.intent:
-            self._save_audio()
-            self.playback.pause()
-        elif self.book:
+    def playNarration(self):
+        if self.book and not self.playback.intent:
             segment = self.playback.segment
-            if not segment or (segment.chapter, segment.sentence) != (self.chapter_index, self.sentence):
+            if not segment or (not self.playback.loading_path and not self.playback.resume_ms
+                               and self.playback.status == "Ready"
+                               and (segment.chapter, segment.sentence) != (self.chapter_index, self.sentence)):
                 self.playback.choose(self.chapter_index, self.sentence)
             self.playback.play()
             self.positionRequested.emit(False)
+
+    @Slot()
+    def pauseNarration(self):
+        if self.playback.intent:
+            self._save_audio()
+            self.playback.pause()
+
+    @Slot()
+    def stopNarration(self):
+        if self.book:
+            self._save_audio()
+            self.playback.stop()
+            self.playback.refresh_timeline()
+            self.audioChanged.emit()
+
+    @Slot()
+    def togglePlayback(self):
+        if self.playback.intent:
+            self.pauseNarration()
+        else:
+            self.playNarration()
 
     @Slot(int)
     def skipSentence(self, step: int):
@@ -437,13 +490,26 @@ class Controller(QObject):
 
     @Slot(int)
     def skipSeconds(self, seconds: int):
-        if self.book:
-            self.playback.skip(seconds)
+        self.seekRelative(seconds * 1000)
+
+    @Slot(int)
+    def seekRelative(self, milliseconds: int):
+        if self.book and milliseconds:
+            self.playback.skip_ms(milliseconds)
+            self._save_audio()
+            self.narrationSeeked.emit()
+
+    @Slot(int)
+    def seekWindow(self, value: int):
+        self.playback.seek_window(value)
+        self._save_audio()
+        self.narrationSeeked.emit()
 
     @Slot(int)
     def seek(self, value: int):
         self.playback.seek(value)
         self._save_audio()
+        self.narrationSeeked.emit()
 
     @Slot(int)
     def sleepTimer(self, minutes: int):
@@ -493,6 +559,24 @@ class Controller(QObject):
         self.playback.clean_cache(0)
         self.message.emit("Unused audio cache cleared. Offline downloads were kept.")
 
+    @Slot(QUrl)
+    def moveCache(self, folder: QUrl):
+        if folder.isLocalFile():
+            self._save_audio()
+            self.playback.move_cache(Path(folder.toLocalFile()))
+
+    @Slot(object)
+    def _cache_copied(self, destination: Path):
+        try:
+            self.library.set_setting("cachePath", str(destination))
+        except sqlite3.Error:
+            self.message.emit("The audio was copied, but its location could not be saved. The current cache is still active.")
+            return
+        self.prefs["cachePath"] = str(destination)
+        self.playback.use_cache(destination)
+        self.prefsChanged.emit()
+        self.message.emit("Audio cache moved.")
+
     @Slot(result=str)
     def cacheUsage(self):
         count, used = self.playback.cache.stats()
@@ -501,7 +585,7 @@ class Controller(QObject):
     def _save_audio(self):
         segment = self.playback.segment
         if self.book and segment and self.playback.loading_path is not None:
-            offset = int(self.playback.player.position())
+            offset = self.playback.offset
             self.library.audio_progress(self.book["id"], segment.chapter, segment.sentence, offset)
 
     def _save_audio_if_playing(self):
@@ -511,7 +595,7 @@ class Controller(QObject):
     def _on_audio_selection(self, segment: Segment):
         previous = self.chapter_index
         self.library.audio_progress(self.book["id"], segment.chapter, segment.sentence, self.playback.resume_ms)
-        if previous != segment.chapter and not self.following:
+        if not self.following:
             self.positionRequested.emit(False)
             return
         self.chapter_index, self.sentence = segment.chapter, segment.sentence

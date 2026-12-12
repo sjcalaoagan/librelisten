@@ -39,6 +39,7 @@ class Result(QObject):
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path)
+    parser.add_argument("--timed-model", type=Path)
     parser.add_argument("--screenshots", type=Path)
     args = parser.parse_args()
     configure_qt()
@@ -156,8 +157,26 @@ QtObject {
             assert not controller.audio["playing"]
             screenshot("reader-narration")
             assert controller.playback.cache.stats()[0] >= 2
-            controller.seek(250)
             until(lambda: controller.playback.pending is None, "Prefetch did not settle.")
+            previous = controller.playback.timeline[0]
+            controller.seekWindow(200)
+            until(lambda: controller.audio["sentence"] == 0 and controller.audio["position"] == 200, "Paused chapter seek did not load the first sentence.")
+            controller.seekWindow(previous[2] + 250)
+            until(lambda: controller.audio["sentence"] == 1 and controller.audio["position"] == 250, "Paused chapter seek did not load the second sentence.")
+            assert not controller.audio["playing"]
+
+            controller.downloadAudio(False)
+            until(lambda: not controller.audio["downloadActive"], "Offline audio did not complete", timeout=24)
+            assert controller.audio["downloadDone"] >= 2
+            prior_cache = controller.playback.cache.directory
+            destination = home / "new-cache"
+            destination.mkdir()
+            controller.moveCache(QUrl.fromLocalFile(str(destination)))
+            until(lambda: controller.playback.pending is None, "Cache move did not complete")
+            assert controller.playback.cache.directory.parent == destination
+            assert controller.prefs["cachePath"] == str(controller.playback.cache.directory)
+            assert not list(prior_cache.glob("*/audio.wav"))
+            assert list(controller.playback.cache.directory.glob("*/keep")), "Moving the cache lost offline pins"
             book_id = controller.currentBook["id"]
             controller.removeModel()
             assert not controller.audio["available"]
@@ -167,11 +186,56 @@ QtObject {
             until(lambda: controller.audio["status"] == "Playing", "Cached playback did not work without the model.")
             controller.togglePlayback()
 
+        if args.timed_model:
+            controller.selectModel("timed")
+            assert controller.settings["model"] == "timed"
+            controller.importModel(QUrl.fromLocalFile(str(args.timed_model.resolve())))
+            until(lambda: controller.audio["available"], lambda: f"Timed Kokoro failed to install: {messages}", timeout=16)
+            controller.setSetting("highlight", "combined")
+            controller.jumpTo(0, 0)
+            controller.playNarration()
+            assert controller.audio["status"] == "Generating"
+            controller.pauseNarration()
+            until(lambda: controller.playback.pending is None, "Paused generation did not finish.", timeout=22)
+            assert controller.audio["status"] == "Paused" and not controller.audio["playing"]
+            controller.playNarration()
+            until(lambda: controller.audio["status"] == "Playing" and controller.audio["nativeWords"],
+                  "Timed Kokoro did not return validated word cues", timeout=22)
+            controller.pauseNarration()
+            cached = controller.playback.loaded_audio
+            cue = cached.words[1]
+            controller.seek(cue.start_ms + 5)
+            until(lambda: dom("CSS.highlights.get('spoken-word') ? [...CSS.highlights.get('spoken-word')][0].toString() : ''") == "shore",
+                  "The native cue did not highlight the expected DOM word")
+            assert dom("document.querySelector('.spoken').dataset.s") == "0"
+            controller.setSetting("highlight", "word")
+            until(lambda: dom("document.querySelector('.spoken') === null"), "Word-only mode kept the sentence highlight.")
+            screenshot("native-word-timing")
+            until(lambda: controller.playback.pending is None, "Timed prefetch did not settle.", timeout=22)
+            controller.seekWindow(cached.duration + 100)
+            until(lambda: controller.audio["sentence"] == 1 and controller.audio["status"] == "Paused", "Timed playback did not seek across sentences")
+            assert not controller.audio["nativeWords"], "An unsupported phoneme mapping should use sentence fallback"
+            until(lambda: dom("document.querySelector('.spoken')?.dataset.s || ''") == "1",
+                  "Sentence fallback did not highlight the uncertain passage")
+            reader.forceActiveFocus()
+            QTest.keyClick(window, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
+            until(lambda: controller.audio["sentence"] == 0, "Alt+Left did not select the previous sentence")
+            QTest.keyClick(window, Qt.Key.Key_Space)
+            until(lambda: controller.audio["status"] == "Playing", "Space did not resume narration")
+            controller.pauseNarration()
+            dom("(document.querySelector('[data-s=\"2\"]').click(), true)")
+            until(lambda: controller.audio["sentence"] == 2 and controller.audio["status"] == "Playing",
+                  "Click-to-read did not start the selected passage")
+            controller.pauseNarration()
+            controller.setSetting("highlight", "sentence")
+
         markdown = home / "Harbor.md"
         markdown.write_text("# Coast\n\nThere was an old clock.\n\n## Harbor\n\nSee the **blue lantern** here.\n", encoding="utf-16")
         controller.importFiles([QUrl.fromLocalFile(str(markdown))])
         until(lambda: controller.currentBook.get("title") == "Harbor", "Markdown did not open")
         imported_id = controller.currentBook["id"]
+        until(lambda: reader.property("ready") and dom("document.title") == "Coast", "New chapter did not load for keyboard search")
+        reader.forceActiveFocus()
         QTest.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
         until(lambda: control("findInBookDialog").property("visible"), "Ctrl+F did not open Find in Book")
         control("findBookQuery").setProperty("text", "BLUE LANTERN")
@@ -247,7 +311,8 @@ QtObject {
         screenshot("settings")
         assert selected_text_color == "#f2d5dc", f"Dark selected navigation foreground: {selected_text_color}"
     print("Native paste, Find in Book, library deletion, collections, live Sepia, and bookmarks passed."
-          + (" Real CPU narration, cache, and sentence advance passed." if args.model else ""))
+          + (" Real CPU narration, paused chapter seeking, cache relocation, and sentence advance passed." if args.model else "")
+          + (" Native word timing and sentence fallback passed." if args.timed_model else ""))
 
 
 if __name__ == "__main__":

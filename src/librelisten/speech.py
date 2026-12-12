@@ -1,15 +1,18 @@
 """Kokoro CPU model management and content-addressed audio generation."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from hashlib import file_digest, sha256
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shutil
 from tempfile import TemporaryDirectory
-from typing import Protocol
+from typing import NamedTuple, Protocol
 from urllib.request import urlopen
 import wave
+
+from .alignment import WordCue, map_phonemes, validate_cues
 
 
 MODEL_RELEASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
@@ -18,6 +21,30 @@ MODEL_FILES = {
     "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
 }
 MODEL_ID = "kokoro-v1.0-int8-6e742170"
+
+@dataclass(frozen=True)
+class ModelBundle:
+    identity: str
+    folder: str
+    release: str
+    files: dict[str, str]
+    file_sizes: tuple[int, ...]
+
+    @property
+    def size_mib(self):
+        return round(sum(self.file_sizes) / 1024 ** 2)
+
+
+MODELS = {
+    "fast": ModelBundle(MODEL_ID, "kokoro-v1.0-int8", MODEL_RELEASE, MODEL_FILES, (92_361_271, 28_214_398)),
+    "timed": ModelBundle(
+        "kokoro-v1.0-int8-native-ae315a79", "kokoro-v1.0-int8-timed",
+        "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/",
+        MODEL_FILES | {"kokoro-v1.0.int8.onnx": "ae315a79b623f244700e4afb9246c46a26066782e049ba174bf3ba433970ee9c"},
+        (114_119_327, 28_214_398),
+    ),
+}
+
 VOICES = {
     "af_heart": ("Heart", "English (US)", "en-us"),
     "af_bella": ("Bella", "English (US)", "en-us"),
@@ -26,9 +53,9 @@ VOICES = {
 SAMPLE = "The morning opened slowly, as though the trees were deciding how much of it to let through."
 
 
-def verified_model(directory: Path) -> bool:
+def verified_model(directory: Path, bundle: ModelBundle = MODELS["fast"]) -> bool:
     try:
-        for name, expected in MODEL_FILES.items():
+        for name, expected in bundle.files.items():
             with (directory / name).open("rb") as stream:
                 if file_digest(stream, "sha256").hexdigest() != expected:
                     return False
@@ -37,8 +64,9 @@ def verified_model(directory: Path) -> bool:
     return True
 
 
-def install_model(directory: Path, source: Path | None = None, cancelled=lambda: False, progress=lambda _: None):
-    if verified_model(directory):
+def install_model(directory: Path, source: Path | None = None, cancelled=lambda: False, progress=lambda _: None,
+                  bundle: ModelBundle = MODELS["fast"]):
+    if verified_model(directory, bundle):
         return
     if directory.exists():
         raise ValueError("Remove the incomplete or modified model before reinstalling it.")
@@ -46,43 +74,49 @@ def install_model(directory: Path, source: Path | None = None, cancelled=lambda:
     with TemporaryDirectory(prefix="kokoro-", dir=directory.parent) as staging:
         staged = Path(staging) / "model"
         staged.mkdir()
-        for index, name in enumerate(MODEL_FILES):
-            input_stream = (source / name).open("rb") if source else urlopen(MODEL_RELEASE + name, timeout=20)
+        installed_bytes = 0
+        total_bytes = sum(bundle.file_sizes)
+        for name, expected_size in zip(bundle.files, bundle.file_sizes, strict=True):
+            input_stream = (source / name).open("rb") if source else urlopen(bundle.release + name, timeout=20)
             with input_stream as stream, (staged / name).open("wb") as output:
                 total = 0
                 while chunk := stream.read(256 * 1024):
                     if cancelled():
                         raise InterruptedError("Model installation cancelled.")
                     total += len(chunk)
-                    if total > 110 * 1024 * 1024:
+                    if total > expected_size:
                         raise ValueError("The model file was larger than expected.")
                     output.write(chunk)
-                    progress(index * 50 + min(49, total // (2 * 1024 * 1024)))
-        if not verified_model(staged):
+                    progress(min(99, (installed_bytes + total) * 100 // total_bytes))
+                if total != expected_size:
+                    raise ValueError("The model file was incomplete.")
+            installed_bytes += total
+        if not verified_model(staged, bundle):
             raise ValueError("The Kokoro model files did not match the expected checksums.")
         if cancelled():
             raise InterruptedError("Model installation cancelled.")
         staged.rename(directory)
+        progress(100)
 
 
 class Provider(Protocol):
     identity: str
 
     def available(self) -> bool: ...
-    def render(self, text: str, voice: str, output: Path) -> None: ...
+    def render(self, text: str, voice: str, output: Path) -> tuple[WordCue, ...] | None: ...
     def close(self) -> None: ...
 
 
 class KokoroCPU:
-    identity = MODEL_ID
-
-    def __init__(self, model_dir: Path):
+    def __init__(self, model_dir: Path, bundle: ModelBundle = MODELS["fast"]):
+        self.bundle = bundle
+        self.identity = bundle.identity
         self.directory = model_dir
         self.engine = None
 
     def available(self) -> bool:
         return importlib.util.find_spec("kokoro_onnx") is not None and all(
-            (self.directory / name).is_file() for name in MODEL_FILES
+            (self.directory / name).is_file() for name in self.bundle.files
         )
 
     def render(self, text: str, voice: str, output: Path):
@@ -94,14 +128,15 @@ class KokoroCPU:
         if self.engine is None:
             from kokoro_onnx import Kokoro
 
-            if not verified_model(self.directory):
+            if not verified_model(self.directory, self.bundle):
                 raise ValueError("The installed Kokoro files did not pass their integrity check.")
             onnxruntime.disable_telemetry_events()
-            model, voices = (self.directory / name for name in MODEL_FILES)
+            model, voices = (self.directory / name for name in self.bundle.files)
             session = onnxruntime.InferenceSession(str(model), providers=["CPUExecutionProvider"])
             self.engine = Kokoro.from_session(session, str(voices))
 
-        samples, rate = self.engine.create(text, voice=voice, lang=VOICES[voice][2], speed=1.0)
+        language = VOICES[voice][2]
+        samples, rate, native = self.engine.create_timed(text, voice=voice, lang=language, speed=1.0)
         if not samples.size or not np.isfinite(samples).all():
             raise ValueError("The narrator returned invalid audio.")
         with wave.open(str(output), "wb") as wav:
@@ -109,6 +144,16 @@ class KokoroCPU:
             wav.setsampwidth(2)
             wav.setframerate(rate)
             wav.writeframes((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
+        if not native:
+            return ()
+        from phonemizer import phonemize
+
+        try:
+            return map_phonemes(text, native, lambda words: phonemize(
+                words, language, preserve_punctuation=True, with_stress=True, strip=True,
+            ), round(samples.size * 1000 / rate))
+        except (RuntimeError, ValueError):
+            return ()
 
     def close(self):
         self.engine = None
@@ -126,6 +171,12 @@ class Segment:
                                   provider, voice, "pcm-s16-v1"], ensure_ascii=False).encode()).hexdigest()
 
 
+class CachedAudio(NamedTuple):
+    path: Path
+    duration: int
+    words: tuple[WordCue, ...] = ()
+
+
 class AudioCache:
     def __init__(self, directory: Path):
         self.directory = directory
@@ -135,20 +186,31 @@ class AudioCache:
         folder = self.directory / key
         return folder / "audio.wav", folder / "timing.json"
 
-    def read(self, key: str) -> tuple[Path, int] | None:
+    def read(self, key: str) -> CachedAudio | None:
         audio, timing = self.paths(key)
         try:
             metadata = json.loads(timing.read_text())
             with wave.open(str(audio), "rb") as wav:
-                end = round(wav.getnframes() * 1000 / wav.getframerate())
-                assert wav.getnchannels() == 1 and wav.getsampwidth() == 2
+                frames = wav.getnframes()
+                if wav.getnchannels() != 1 or wav.getsampwidth() != 2 or frames <= 0:
+                    return None
+                end = round(frames * 1000 / wav.getframerate())
+                wav.setpos(frames - 1)
+                if len(wav.readframes(1)) != 2:
+                    return None
             if end <= 0 or end != metadata["end_ms"]:
                 return None
-            return audio, end
-        except (AssertionError, EOFError, KeyError, OSError, TypeError, ValueError, wave.Error):
+            words = ()
+            if metadata.get("precision") == "native":
+                try:
+                    words = validate_cues((WordCue(**word) for word in metadata["words"]), end)
+                except (KeyError, TypeError, ValueError):
+                    pass
+            return CachedAudio(audio, end, words)
+        except (AttributeError, EOFError, KeyError, OSError, TypeError, ValueError, wave.Error):
             return None
 
-    def render(self, provider: Provider, segment: Segment, voice: str) -> tuple[Path, int]:
+    def render(self, provider: Provider, segment: Segment, voice: str) -> CachedAudio:
         key = segment.key(provider.identity, voice)
         cached = self.read(key)
         if cached:
@@ -157,17 +219,21 @@ class AudioCache:
         with TemporaryDirectory(prefix=".audio-", dir=self.directory) as temp:
             work = Path(temp) / key
             work.mkdir()
-            provider.render(segment.text, voice, work / "audio.wav")
+            generated_words = provider.render(segment.text, voice, work / "audio.wav")
             with wave.open(str(work / "audio.wav"), "rb") as wav:
                 duration = round(wav.getnframes() * 1000 / wav.getframerate())
             if duration <= 0:
                 raise ValueError("The narrator produced an empty audio segment.")
-            (work / "timing.json").write_text(json.dumps({"start_ms": 0, "end_ms": duration, "precision": "sentence"}))
+            words = validate_cues(generated_words or (), duration)
+            (work / "timing.json").write_text(json.dumps({
+                "start_ms": 0, "end_ms": duration, "precision": "native" if words else "sentence",
+                "words": [asdict(word) for word in words],
+            }))
             if audio.parent.exists():
                 # Only the generation worker writes entries. The invalid entry above can be replaced.
                 shutil.rmtree(audio.parent)
             work.rename(audio.parent)
-        return audio, duration
+        return CachedAudio(audio, duration, words)
 
     def stats(self) -> tuple[int, int]:
         entries = list(self.directory.glob("*/audio.wav"))
@@ -192,6 +258,48 @@ class AudioCache:
                         remaining.remove(key)
                 if not remaining:
                     return
+
+    def relocate(self, parent: Path) -> Path:
+        """Publish a verified copy while the active cache is still intact."""
+        source = self.directory.resolve()
+        parent = parent.resolve(strict=True)
+        if parent.is_relative_to(source):
+            raise ValueError("Choose a folder outside the current audio cache.")
+        destination = parent / "LibreListen Audio"
+        number = 2
+        while destination.exists() or destination.is_symlink():
+            destination = parent / f"LibreListen Audio {number}"
+            number += 1
+        with TemporaryDirectory(prefix=".librelisten-audio-", dir=parent) as stage:
+            copied = AudioCache(Path(stage) / "audio")
+            for entry in self._entries():
+                if self.read(entry.name) is None:
+                    if (entry / "keep").exists():
+                        raise ValueError("An offline download is damaged. Repair it before moving the cache.")
+                    continue
+                folder = copied.directory / entry.name
+                folder.mkdir()
+                names = ["audio.wav", "timing.json"]
+                if (entry / "keep").is_file():
+                    names.append("keep")
+                for name in names:
+                    original, clone = entry / name, folder / name
+                    shutil.copy2(original, clone)
+                    with original.open("rb") as first, clone.open("rb") as second:
+                        if file_digest(first, "sha256").digest() != file_digest(second, "sha256").digest():
+                            raise OSError("Audio cache verification failed")
+                if copied.read(entry.name) is None:
+                    raise OSError("Copied audio could not be read")
+            copied.directory.rename(destination)
+        return destination
+
+    def _entries(self):
+        return [entry for entry in self.directory.iterdir()
+                if re.fullmatch(r"[0-9a-f]{64}", entry.name) and entry.is_dir() and not entry.is_symlink()]
+
+    def retire(self):
+        for entry in self._entries():
+            shutil.rmtree(entry)
 
     def trim(self, limit: int, protected: set[str]):
         entries = []

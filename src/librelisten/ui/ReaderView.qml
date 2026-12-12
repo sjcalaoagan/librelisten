@@ -22,9 +22,24 @@ ColumnLayout {
     function place(force) {
         if (!chapter.ready)
             return
-        chapter.runJavaScript("window.readerPosition(" + JSON.stringify(backend.reading.sentence || 0) + ","
-            + JSON.stringify(backend.audio.chapter === backend.reading.chapter ? chapter.highlight : "off") + "," + JSON.stringify(backend.reading.following) + ","
-            + JSON.stringify(force) + ")")
+        const narrated = chapter.hasAudioPosition && backend.audio.chapter === backend.reading.chapter
+        const reading = backend.reading.sentence || 0
+        const sentence = narrated ? backend.audio.sentence : reading
+        const args = [sentence, narrated ? chapter.highlight : "off", backend.reading.following,
+            force, force ? reading : sentence]
+        chapter.runJavaScript("window.readerPosition(" + args.map(value => JSON.stringify(value)).join(",") + ")")
+        reader.showWord()
+    }
+    function showWord() {
+        if (!chapter.ready)
+            return
+        const audio = backend.audio
+        const mode = backend.settings.highlight
+        const active = chapter.hasAudioPosition && audio.chapter === backend.reading.chapter && audio.nativeWords
+            && (mode === "word" || mode === "combined")
+        const range = active ? audio.word : []
+        const args = [audio.sentence, range[0] ?? -1, range[1] ?? -1, active ? audio.wordSource : ""]
+        chapter.runJavaScript("window.readerWord(" + args.map(value => JSON.stringify(value)).join(",") + ")")
     }
     function styleChapter() {
         if (chapter.ready)
@@ -74,6 +89,9 @@ ColumnLayout {
             case "toggle": backend.togglePlayback(); break
             case "rewind": backend.skipSeconds(-10); break
             case "forward": backend.skipSeconds(10); break
+            case "previousSentence": backend.skipSentence(-1); break
+            case "nextSentence": backend.skipSentence(1); break
+            case "find": findPanel.open(); break
             }
         }
     }
@@ -169,18 +187,23 @@ ColumnLayout {
                             required property int index
                             required property string modelData
                             Layout.fillWidth: true
+                            Layout.preferredWidth: 0
                             tone: reader.tone
                             text: (index + 1) + "  " + modelData
                             kind: "flat"
                             leftAligned: true
+                            wrapText: true
                             selected: backend.reading.chapter === index
                             onClicked: backend.jumpTo(index, 0)
                         }
                     }
                     Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 0
                         Layout.margins: 8
-                        text: qsTr("%1% of book · %2% of chapter").arg(backend.reading.progress || 0).arg(backend.reading.chapterProgress || 0)
+                        text: qsTr("%1% of book\n%2% of chapter").arg(backend.reading.progress || 0).arg(backend.reading.chapterProgress || 0)
                         color: reader.tone.muted
+                        wrapMode: Text.WordWrap
                     }
                     ProgressBar {
                         Layout.fillWidth: true
@@ -201,9 +224,11 @@ ColumnLayout {
                         Pill {
                             required property var modelData
                             Layout.fillWidth: true
+                            Layout.preferredWidth: 0
                             tone: reader.tone
                             kind: "flat"
                             leftAligned: true
+                            wrapText: true
                             text: qsTr("Chapter %1, passage %2").arg(modelData.chapter + 1).arg(modelData.sentence + 1)
                             onClicked: backend.jumpTo(modelData.chapter, modelData.sentence)
                         }
@@ -220,8 +245,18 @@ ColumnLayout {
                 id: chapter
                 objectName: "chapterWebView"
                 property bool ready: false
-                readonly property string highlight: ["Playing", "Paused", "Buffering", "Generating"].includes(backend.audio.status)
-                    ? backend.settings.highlight : "off"
+                readonly property bool hasAudioPosition: ["Playing", "Paused", "Buffering", "Generating"].includes(backend.audio.status)
+                readonly property string highlight: {
+                    if (!hasAudioPosition)
+                        return "off"
+                    const mode = backend.settings.highlight
+                    if (mode === "combined" || (mode === "word" && !backend.audio.nativeWords))
+                        return "sentence"
+                    return mode === "word" ? "off" : mode
+                }
+                readonly property string wordKey: JSON.stringify([backend.audio.chapter, backend.audio.sentence,
+                    backend.audio.word, backend.audio.nativeWords, backend.settings.highlight, backend.reading.chapter])
+                onWordKeyChanged: reader.showWord()
                 anchors.fill: parent
                 visible: !reader.listening
                 backgroundColor: backend.readerStyle.paper
@@ -303,7 +338,15 @@ ColumnLayout {
                     font.weight: Font.DemiBold
                 }
                 Text { color: reader.tone.muted; text: backend.audio.status; font.pixelSize: 12; Accessible.name: qsTr("Playback state: %1").arg(text) }
-                Text { color: reader.tone.muted; text: qsTr("Passage %1").arg((backend.audio.sentence || 0) + 1); font.pixelSize: 12 }
+                Text {
+                    objectName: "timingQuality"
+                    color: reader.tone.muted
+                    font.pixelSize: 12
+                    visible: backend.settings.highlight !== "off"
+                    text: backend.audio.nativeWords ? qsTr("Native word timing")
+                        : ["word", "combined"].includes(backend.settings.highlight) ? qsTr("Sentence timing fallback")
+                        : qsTr("Passage %1").arg((backend.audio.sentence || 0) + 1)
+                }
             }
             ColumnLayout {
                 Layout.fillWidth: true
@@ -328,18 +371,38 @@ ColumnLayout {
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    Text { text: reader.time(backend.audio.position); color: reader.tone.muted; font.pixelSize: 12 }
+                    Text { text: reader.time(seek.pressed ? seek.value : backend.audio.windowPosition); color: reader.tone.muted; font.pixelSize: 12 }
                     Slider {
                         id: seek
+                        objectName: "narrationSeek"
+                        property int requestedPosition: -1
                         Layout.fillWidth: true
                         from: 0
-                        to: Math.max(1, backend.audio.duration)
-                        value: backend.audio.position
-                        enabled: backend.audio.seekable
-                        Accessible.name: qsTr("Position within the current sentence")
-                        onMoved: backend.seek(Math.round(value))
+                        to: Math.max(1, backend.audio.windowDuration)
+                        enabled: backend.audio.windowDuration > 0
+                        Accessible.name: backend.audio.fullChapter ? qsTr("Chapter playback position") : qsTr("Position within cached chapter audio")
+                        Binding { target: seek; property: "value"; value: backend.audio.windowPosition; when: !seek.pressed; restoreMode: Binding.RestoreNone }
+                        onMoved: {
+                            if (pressed)
+                                requestedPosition = Math.round(value)
+                            else
+                                backend.seekWindow(Math.round(value))
+                        }
+                        onPressedChanged: {
+                            if (!pressed && requestedPosition >= 0) {
+                                backend.seekWindow(requestedPosition)
+                                requestedPosition = -1
+                            }
+                        }
                     }
-                    Text { text: reader.time(backend.audio.duration); color: reader.tone.muted; font.pixelSize: 12 }
+                    Text { text: reader.time(backend.audio.windowDuration); color: reader.tone.muted; font.pixelSize: 12 }
+                }
+                Label {
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: backend.audio.windowDuration > 0
+                    text: backend.audio.fullChapter ? qsTr("Chapter audio") : qsTr("Cached audio")
+                    color: reader.tone.muted
+                    font.pixelSize: 11
                 }
             }
             ComboBox {
@@ -400,8 +463,8 @@ ColumnLayout {
         Text {
             anchors.centerIn: parent
             color: reader.tone.sageText
-            text: backend.audio.downloadActive ? qsTr("Preparing offline audio · %1 of %2").arg(backend.audio.downloadDone).arg(backend.audio.downloadTotal)
-                : qsTr("Offline audio ready")
+            text: backend.audio.downloadActive ? qsTr("Preparing offline audio · %1 of %2 · %3").arg(backend.audio.downloadDone).arg(backend.audio.downloadTotal).arg(backend.audio.downloadSize)
+                : qsTr("Offline audio ready · %1").arg(backend.audio.downloadSize)
         }
     }
     Dialog {

@@ -44,7 +44,7 @@ ColumnLayout {
         model: [
             { key: "font", label: qsTr("Typeface"), options: ["serif", "sans", "wide"], labels: [qsTr("Serif"), qsTr("Sans serif"), qsTr("Wide sans serif")] },
             { key: "weight", label: qsTr("Font weight"), options: [400, 500, 600], labels: [qsTr("Regular"), qsTr("Medium"), qsTr("Semibold")] },
-            { key: "highlight", label: qsTr("Highlight"), options: ["sentence", "paragraph", "off"], labels: [qsTr("Sentence"), qsTr("Paragraph"), qsTr("Off")] },
+            { key: "highlight", label: qsTr("Highlight"), options: ["sentence", "paragraph", "word", "combined", "off"], labels: [qsTr("Sentence"), qsTr("Paragraph"), qsTr("Word"), qsTr("Word and sentence"), qsTr("Off")] },
             { key: "highlightColor", label: qsTr("Highlight color"), options: ["rose", "sage", "amber"], labels: [qsTr("Dusty rose"), qsTr("Sage"), qsTr("Amber")] }
         ]
         RowLayout {
@@ -58,6 +58,15 @@ ColumnLayout {
                 onActivated: index => backend.setSetting(parent.modelData.key, parent.modelData.options[index])
             }
         }
+    }
+    Label {
+        Layout.fillWidth: true
+        wrapMode: Text.WordWrap
+        color: root.tone.muted
+        visible: ["word", "combined"].includes(backend.settings.highlight)
+        text: backend.settings.model === "timed"
+            ? qsTr("Passages without verified word timing use sentence highlighting.")
+            : qsTr("Choose the Timed model in Voice Studio to enable word highlighting where available.")
     }
     Repeater {
         model: [

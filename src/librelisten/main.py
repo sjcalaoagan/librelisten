@@ -3,6 +3,7 @@
 import argparse
 import logging
 import os
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QLockFile, QStandardPaths, Qt, QUrl
@@ -67,11 +68,21 @@ def main():
     database = data / "library.sqlite3"
     controller = Controller(database, data, cache, app)
     engine = create_window(controller, database)
+    media = None
     try:
         if not engine.rootObjects():
             return 1
+        if sys.platform.startswith("linux"):
+            try:
+                from .mpris import MediaControls
+            except ImportError:
+                logging.info("Desktop media controls are unavailable on this Qt build.")
+            else:
+                media = MediaControls(controller, engine.rootObjects()[0])
         return app.exec()
     finally:
+        if media:
+            media.close()
         controller.shutdown()
         lock.unlock()
 

@@ -7,6 +7,7 @@ Button {
     property string kind: "tonal"
     property bool selected: false
     property bool leftAligned: false
+    property bool wrapText: false
     property int motionDuration: backend.settings.motion ? 0 : 160
     font.pixelSize: 14
     font.weight: Font.DemiBold
@@ -27,7 +28,8 @@ Button {
         textFormat: Text.PlainText
         horizontalAlignment: control.leftAligned ? Text.AlignLeft : Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
-        elide: Text.ElideRight
+        wrapMode: control.wrapText ? Text.Wrap : Text.NoWrap
+        elide: control.wrapText ? Text.ElideNone : Text.ElideRight
     }
     background: Rectangle {
         radius: height / 2

@@ -171,6 +171,7 @@ ApplicationWindow {
             tone: theme
             onOpenStudio: window.goto("Voice Studio")
             onSetup: { welcome.step = 0; welcome.open() }
+            onChooseCacheFolder: cacheFolder.open()
         }
     }
 
@@ -188,6 +189,12 @@ ApplicationWindow {
         id: modelFolder
         title: qsTr("Select the folder with the Kokoro ONNX and voice files")
         onAccepted: backend.importModel(selectedFolder)
+    }
+
+    FolderDialog {
+        id: cacheFolder
+        title: qsTr("Choose a folder for LibreListen’s audio cache")
+        onAccepted: backend.moveCache(selectedFolder)
     }
 
     Dialog {
@@ -408,7 +415,7 @@ ApplicationWindow {
         standardButtons: Dialog.Ok | Dialog.Cancel
         Label {
             width: installPrompt.availableWidth
-            text: qsTr("Download about 115 MiB of model and voice data from the Kokoro ONNX GitHub release. After installation, narration runs offline.")
+            text: qsTr("Download about %1 MiB of model and voice data from the Kokoro ONNX GitHub release. After installation, narration runs offline.").arg(backend.audio.modelSize)
             wrapMode: Text.WordWrap
             color: theme.muted
         }

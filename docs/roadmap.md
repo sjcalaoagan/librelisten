@@ -1,9 +1,9 @@
 # MVP roadmap and acceptance criteria
 
-**Design approved.** The native 0.1.0 development build delivers the Phase 1 foundation and a usable local reading and narration path through Phases 2 and 3. Phase 4 sentence navigation and manual follow controls are available. The table below retains the remaining acceptance gates.
+**Design approved.** The native 0.1.0 development build implements the library, local narration, and Phase 4 synchronization. The table below retains the release acceptance gates.
 
-- **Available:** Paste text, EPUB/TXT/Markdown import, library search and sorting, collection creation and assignment, editable metadata, direct book deletion, Find in Book, reading modes, bookmarks, independent paper and application themes, and local CPU narration with caching and offline preparation.
-- **Still open:** broader EPUB compatibility, QA for longer books and audio gaps, validated word timing, remote endpoint support, system media integration, release packaging, and independent Windows/X11 validation.
+- **Available** — Paste text, EPUB/TXT/Markdown import, library search and sorting, collections, editable metadata, book deletion, Find in Book, reading modes, bookmarks, and independent paper and application themes. Local narration includes verified model installation, offline preparation, cache relocation, cached-region seeking, manual follow controls, optional native word timing, and Linux MPRIS.
+- **Still open** — Broader EPUB compatibility, sustained narration and audio-gap measurements, wider word-timing and accessibility checks, a separate forced-alignment backend, remote endpoints, release packaging, and independent Windows/X11 validation.
 
 | Phase | Deliverables | Exit condition |
 | --- | --- | --- |
@@ -11,7 +11,7 @@
 | 1 · Foundation | Initialize Git and the Python package, license the project under GPL-3.0-or-later, lock dependencies, add the QML shell and theme persistence, and provide local checks and CI configuration. Repeat the WebEngine probe using the packaged environment. | Dev launch and Qt smoke checks succeed on Wayland. Components apply theme and focus correctly. |
 | 2 · Reader and library | Import EPUB, TXT, and Markdown, and accept pasted plain text. Add managed storage and SQLite migrations, cover grid/list, search/sort/filter, collections, book details, chapters, find-in-book, bookmarks, modes, appearance, and position restore. Confirm deletion from the grid or list. | All document, library, accessibility, and reading tests pass while offline. |
 | 3 · Local narration | Add the provider contract, Kokoro CPU profile, model install/preview, media state machine, cache, background buffer, and sentence sync. Start with the faster Kokoro INT8 asset and one sentence per segment. Handle stalls and cache pinning. | Cold start, throughput, offline playback, cache, and sentence timing meet the initial targets. |
-| 4 · Synchronization | Add manual-scroll suspend/return, precise known-region seeking, click-to-read, keyboard controls, timestamp mapping and quality labels. Evaluate word alignment and MPRIS with a separate reliable timing milestone. | Sentence alignment survives rate changes and seeks. Word controls require validated timings. Keyboard reader flow passes. |
+| 4 · Synchronization | Add manual-scroll suspend/return, precise known-region seeking, click-to-read, keyboard controls, native Kokoro word mapping with sentence fallback, and Linux MPRIS. | Sentence alignment survives rate changes and seeks. Word controls require validated timings. Keyboard reader flow passes. |
 | 5 · Voice Studio | Connect and test custom speech APIs. Add credential vault and consent. Surface device and voice capabilities, and local/remote errors. Trial experimental GPU separately. | A self-hosted fixture and a hosted-compatible fixture pass the same consent, timeout, and response tests. CPU synthesis remains available. |
 | 6 · Polish and distribution | Test Linux Wayland and X11 plus Windows. Package without developer tools. Refine first launch, accessibility, diagnostics, and installation docs. | The release candidate passes the Linux gates. Windows support remains beta until a clean Windows run passes. |
 
@@ -19,7 +19,9 @@
 
 The Phase 2 Wayland checks verified Ctrl+F across chapters, empty collection creation, and cancelling and confirming book deletion through the Library menu. A fixture deletion preserved its original file, and deleting a separate pasted book removed its cached Kokoro audio. The library unit tests verify migration from version 1 and persistence of pending audio cleanup across reopen.
 
-The built wheel ran on CachyOS/Niri through the real Qt Quick entry point. The Wayland smoke test covered paste, a live Sepia DOM style, dark-mode foreground, bookmarks, real muted Kokoro audio, sentence advance, speed changes without regeneration, manual follow, and cached playback after model removal. The 1024×768 logical window kept the Settings panel available. The document and library unit tests cover EPUB spine and image handling, Markdown headings and emphasis, literal pasted text, and SQLite reopen. The browser preview passed Paste text and live Sepia checks in both themes.
+The native smoke test ran on CachyOS/Niri at 1024×768 logical with both Kokoro CPU models. It covered pause during generation, rate changes without regeneration, exact paused seeks across sentences, manual follow and return, reader keyboard controls, pin-preserving cache relocation, and cached playback after model removal. The Timed model highlighted the expected word in the chapter DOM and fell back to sentence highlighting on a passage with uncertain alignment. The Linux MPRIS controls were exercised with a D-Bus fixture for play, pause, stop, seek, track changes, and rate. The integration checks complement the longer release tests below.
+
+A muted Qt probe of 30 adjacent cached segments measured 5.8 ms median and 6.5 ms p95 from selection of the next passage to `PlayingState`. The audible output gap and sustained narration runs remain release checks.
 
 ## Acceptance checklist
 

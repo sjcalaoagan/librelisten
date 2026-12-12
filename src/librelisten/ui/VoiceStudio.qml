@@ -37,9 +37,27 @@ ScrollView {
                     font.letterSpacing: 1.1
                 }
                 Text { text: qsTr("Kokoro‑82M"); color: studio.tone.sageText; font.pixelSize: 31; font.weight: Font.DemiBold }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { Layout.fillWidth: true; text: qsTr("Model"); color: studio.tone.sageText }
+                    ComboBox {
+                        objectName: "kokoroModel"
+                        Layout.fillWidth: false
+                        Layout.preferredWidth: Math.ceil(implicitWidth + (contentItem.leftPadding ?? 0)
+                            + (contentItem.rightPadding ?? 0))
+                        implicitContentWidthPolicy: ComboBox.WidestText
+                        model: [qsTr("Fast · Sentence timing"), qsTr("Timed · Word highlighting")]
+                        currentIndex: backend.settings.model === "timed" ? 1 : 0
+                        enabled: !backend.audio.busy
+                        Accessible.name: qsTr("Kokoro model")
+                        onActivated: index => backend.selectModel(index === 1 ? "timed" : "fast")
+                    }
+                }
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("English narration optimized for the CPU. Once installed, it works offline. The local model and voice files use about 115 MiB.")
+                    text: backend.settings.model === "timed"
+                        ? qsTr("Native phoneme timing enables word highlights when the spoken sounds match the text. Uncertain passages use sentence timing. Download size: %1 MiB.").arg(backend.audio.modelSize)
+                        : qsTr("English narration optimized for the CPU with sentence highlighting. Works offline after the %1 MiB download.").arg(backend.audio.modelSize)
                     wrapMode: Text.WordWrap
                     color: studio.tone.sageText
                 }
@@ -95,20 +113,27 @@ ScrollView {
                     anchors.margins: 11
                     spacing: 10
                     ColumnLayout {
-                        Layout.fillWidth: true
                         spacing: 2
                         Text { text: modelData.name; font.weight: Font.DemiBold; color: studio.tone.ink }
                         Text { text: modelData.language; color: studio.tone.muted; font.pixelSize: 13 }
                     }
+                    Item { Layout.fillWidth: true }
                     Pill {
+                        id: defaultVoice
+                        Layout.fillWidth: false
+                        Layout.preferredWidth: Math.ceil(Math.max(
+                            voiceActionMetrics.advanceWidth(qsTr("Default narrator")),
+                            voiceActionMetrics.advanceWidth(qsTr("Set as default")))) + leftPadding + rightPadding
                         tone: studio.tone
                         kind: "text"
                         text: backend.settings.voice === modelData.id ? qsTr("Default narrator") : qsTr("Set as default")
                         selected: backend.settings.voice === modelData.id
                         enabled: backend.settings.voice !== modelData.id
                         onClicked: backend.setSetting("voice", modelData.id)
+                        FontMetrics { id: voiceActionMetrics; font: defaultVoice.font }
                     }
                     Pill {
+                        Layout.fillWidth: false
                         tone: studio.tone
                         kind: "outline"
                         text: qsTr("Preview")
