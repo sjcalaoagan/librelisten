@@ -30,6 +30,10 @@ To remove LibreListen, open **Settings → Apps → Installed apps**, choose **L
 
 ## Upgrades and user files
 
+LibreListen checks GitHub for a newer stable release when it starts and up to once per day while it is open. When an update is available, the notification links to the release page. Use **Settings → About** to check manually, reopen an available release, or turn off automatic checks.
+
+For a private repository, use **Use GitHub token…** in **Settings → About**. Choose a fine-grained token limited to this repository with **Contents: Read**. LibreListen keeps tokens entered in the app for the session. It can also read the `LIBRELISTEN_GITHUB_TOKEN` environment variable at launch. [GitHub token setup](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+
 Close LibreListen and run the installer again to upgrade. Both uninstallers preserve the library database, preferences, downloaded models, and audio cache. Back up your library before moving it to another computer. Open **Settings → Storage** for the active audio cache path. The default data location is `~/.local/share/LibreListen/LibreListen` on Linux and `%LOCALAPPDATA%\LibreListen\LibreListen` on Windows. Custom data directories and source books remain in their chosen locations.
 
 See the [README](../README.md) for reading, narration, accessibility shortcuts, and speech endpoint setup.

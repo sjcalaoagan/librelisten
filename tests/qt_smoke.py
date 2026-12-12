@@ -42,6 +42,7 @@ def run():
     parser.add_argument("--model", type=Path)
     parser.add_argument("--timed-model", type=Path)
     parser.add_argument("--speech-api", action="store_true", help="Exercise a local compatible speech fixture.")
+    parser.add_argument("--updates", action="store_true", help="Exercise update notifications with a loopback fixture.")
     parser.add_argument("--screenshots", type=Path)
     args = parser.parse_args()
     configure_qt()
@@ -388,11 +389,38 @@ QtObject {
         selected_text_color = category.property("contentItem").property("color").name()
         screenshot("settings")
         assert selected_text_color == "#f2d5dc", f"Dark selected navigation foreground: {selected_text_color}"
+        if args.updates:
+            from unittest.mock import patch
+            from test_updates import release_data, release_fixture
+
+            origin, requests, replies = cleanup.enter_context(release_fixture())
+            cleanup.enter_context(patch("librelisten.updates.RELEASE_API", origin))
+            backend_updates = controller.release_updates
+            backend_updates.setSessionToken("")
+            replies.extend([(404, b"", {}), (200, release_data("v9.0.1"), {}),
+                            (200, release_data("v9.0.1"), {})])
+            click(control("settingsCategory8"))
+            click(control("checkForUpdates"))
+            until(lambda: backend_updates.state["result"] == "unavailable", "Missing feedback for a private feed")
+            click(control("openGitHubToken"))
+            control("releaseGitHubToken").setProperty("text", "fixture-token")
+            click(control("submitGitHubToken"))
+            notice = control("releaseNotice")
+            until(lambda: notice.property("visible"), "A newer release did not show the update banner")
+            assert "9.0.1" in backend_updates.state["releaseUrl"]
+            assert requests[-1][1] == "Bearer fixture-token"
+            screenshot("update-notification")
+            click(control("dismissReleaseNotice"))
+            assert not notice.property("visible")
+            click(control("checkForUpdates"))
+            until(lambda: not backend_updates.state["checking"], "Second update check did not finish")
+            assert not notice.property("visible") and backend_updates.state["available"] == "9.0.1"
     print("Native paste, Find in Book, library deletion, collections, live Sepia, and bookmarks passed."
           + (" Real CPU narration, paused chapter seeking, cache relocation, and sentence advance passed." if args.model else "")
           + (" Native word timing and sentence fallback passed." if args.timed_model else "")
           + (" Speech profile editor, endpoint test, preview, consent, offline cache, and hardware detection passed."
-             if args.speech_api else ""))
+             if args.speech_api else "")
+          + (" GitHub update notification, token prompt, and dismissal passed." if args.updates else ""))
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ uv run --locked --no-sync librelisten --data-dir build/dev-library
 ```sh
 uv run --locked --no-sync python -m unittest discover -s tests -v
 uv run --locked --no-sync python docs/mockups/check_contrast.py
-uv run --locked --no-sync python tests/qt_smoke.py --speech-api
+uv run --locked --no-sync python tests/qt_smoke.py --speech-api --updates
 uv build --wheel
 ```
 
@@ -31,5 +31,7 @@ uv build --sdist
 ```
 
 Installers and SHA-256 files are written under `dist/`. The **LibreListen installers** GitHub Actions workflow builds and checks packages on Ubuntu and Windows and saves them as workflow artifacts. Include the matching source distribution and dependency notices when distributing a binary. The builder leaves the native libraries and their bundled licenses in the payload.
+
+For an update notification, bump the version in `pyproject.toml`, build the installers, and publish a stable GitHub Release with the matching `vMAJOR.MINOR.PATCH` tag. Attach the platform installers and their checksums to the release. The desktop checker reads published releases through GitHub’s latest-release endpoint. [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
 
 Use a fresh account or disposable VM for installer verification. Install, run `--check-installation`, open a book with the network disconnected, upgrade over the installation, and uninstall. Verify that the library, settings, models, and audio cache are still present. Use a real Windows session with NVDA and a Linux session with Orca for screen-reader release testing. [Installation guide](docs/installation.md)

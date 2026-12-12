@@ -15,6 +15,7 @@ from .library import Library
 from .playback import Playback
 from .remote import CredentialStore, Endpoint, RemoteProvider, SpeechError
 from .speech import MODELS, Segment, VOICES
+from .updates import ReleaseUpdates
 
 
 LOG = logging.getLogger(__name__)
@@ -52,6 +53,7 @@ class Controller(QObject):
         super().__init__(parent)
         self.library = Library(database)
         saved = self.library.get_settings()
+        self.release_updates = ReleaseUpdates(self.library, saved.get("appUpdates", {}), self)
         self.prefs = DEFAULTS | {key: saved[key] for key in DEFAULTS.keys() & saved.keys()}
         self.profiles = {item["id"]: Endpoint(**item) for item in saved.get("speechProfiles", [])}
         self.active_profile = saved.get("speechProvider", "")
@@ -107,6 +109,10 @@ class Controller(QObject):
     @Property("QVariantMap", notify=prefsChanged)
     def settings(self):
         return self.prefs.copy()
+
+    @Property(QObject, constant=True)
+    def updates(self):
+        return self.release_updates
 
     @Property("QVariantMap", notify=prefsChanged)
     def readerStyle(self):
@@ -785,6 +791,7 @@ class Controller(QObject):
             self.libraryChanged.emit()
 
     def shutdown(self):
+        self.release_updates.close()
         self._save_audio()
         self.import_worker.shutdown(wait=True, cancel_futures=True)
         self.playback.shutdown()

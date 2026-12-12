@@ -117,6 +117,7 @@ def run_application(app, data, cache, checking):
                 logging.info("Desktop media controls are unavailable on this Qt build.")
             else:
                 media = MediaControls(controller, engine.rootObjects()[0])
+        controller.release_updates.start()
         return app.exec()
     except (OSError, sqlite3.Error):
         return startup_error(f"Could not open the LibreListen library or cache. {diagnostic}")

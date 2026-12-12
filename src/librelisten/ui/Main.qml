@@ -35,6 +35,42 @@ ApplicationWindow {
         contrast: backend.settings.contrast
     }
 
+    header: Rectangle {
+        objectName: "releaseNotice"
+        visible: backend.updates.state.showNotice
+        implicitHeight: updateActions.implicitHeight + 14
+        color: theme.raised
+        RowLayout {
+            id: updateActions
+            anchors.fill: parent
+            anchors.margins: 7
+            anchors.leftMargin: 17
+            spacing: 10
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("LibreListen %1 is available").arg(backend.updates.state.available)
+                wrapMode: Text.WordWrap
+                color: theme.ink
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: text
+            }
+            Pill {
+                tone: theme
+                kind: "outline"
+                text: qsTr("View release on GitHub")
+                onClicked: Qt.openUrlExternally(backend.updates.state.releaseUrl)
+            }
+            Pill {
+                objectName: "dismissReleaseNotice"
+                tone: theme
+                kind: "text"
+                text: qsTr("Dismiss")
+                Accessible.name: qsTr("Dismiss update notification")
+                onClicked: backend.updates.dismissNotice()
+            }
+        }
+    }
+
     function goto(destination) {
         if (screen === "Reader" && destination !== "Reader")
             backend.leaveReader()
